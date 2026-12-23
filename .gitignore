@@ -1,0 +1,9 @@
+# Generated build files
+build/
+out/
+.vs/
+
+# macOS metadata
+.DS_Store
+._*
+__MACOSX/
