@@ -7,3 +7,8 @@ out/
 .DS_Store
 ._*
 __MACOSX/
+
+.vscode/
+*.so
+*.so.*
+*.o

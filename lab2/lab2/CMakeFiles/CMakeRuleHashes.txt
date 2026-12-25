@@ -1,0 +1,2 @@
+# Hashes of file build rules.
+d0970dd108e3cbd87c2b8808edef0b06 generated/skier_data.h
