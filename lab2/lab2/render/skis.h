@@ -6,6 +6,9 @@ struct Skis {
     GLsizei count = 0;
     static constexpr float lift = 0.036f;
 
+    struct Contact { glm::vec3 point; size_t joint; };
+    std::vector<Contact> contacts;
+
     void initialize(const tinygltf::Model& model) {
         struct Vertex {
             glm::vec3 position, normal;
@@ -55,6 +58,19 @@ struct Skis {
                 if (end) quad(L,L-h,R-h,R,side);
             };
             constexpr size_t stations = sizeof(profile) / sizeof(profile[0]);
+            // Sample both bottom edges, including the curved tips and tails.
+            for (size_t k = 1; k < stations; ++k) {
+                const auto& a = profile[k-1];
+                const auto& b = profile[k];
+                const int steps = int(std::ceil((b.z - a.z) / .08f));
+                for (int n = k == 1 ? 0 : 1; n <= steps; ++n) {
+                    const float t = float(n) / steps;
+                    for (float side : {-1.f, 1.f}) {
+                        contacts.push_back({V(x + side * glm::mix(a.width,b.width,t),
+                            glm::mix(a.rise,b.rise,t) - lift, glm::mix(a.z,b.z,t)), j});
+                    }
+                }
+            }
             for (size_t k = 1; k < stations; ++k)
                 segment(profile[k-1],profile[k],-lift,-.016f,steel,k==1,k==stations-1);
 

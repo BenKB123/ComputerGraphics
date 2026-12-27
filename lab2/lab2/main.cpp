@@ -82,6 +82,8 @@ struct Sunlight {
     }
 };
 
+#include <render/terrain.h>
+
 static GLuint LoadTextureTileBox(const char *texture_file_path) {
     int w, h, channels;
     uint8_t* img = stbi_load(texture_file_path, &w, &h, &channels, 3);
@@ -671,6 +673,24 @@ struct Skier {
 		return primitiveObjects;
 	}
 
+    void placeOnTerrain(glm::vec3 position) {
+        // Rotate the skid about the slope normal, independently of travel.
+        const auto frame = terrainFrame(position, heading);
+        const auto body = glm::rotate(frame, glm::radians(90.f) * brake, up);
+        modelMatrix = glm::scale(body, glm::vec3(65.f));
+        modelMatrix = glm::translate(modelMatrix, up * Skis::lift);
+
+        // A tangent plane can cut through a concave hill. Lift the rigid pair
+        // just enough for the highest contact, including the outside ski in turns.
+        float clearance = 0.f;
+        const auto& joints = skinObjects[0].jointMatrices;
+        for (const auto& contact : skis.contacts) {
+            const auto p = modelMatrix * (joints[contact.joint] * glm::vec4(contact.point, 1));
+            clearance = std::max(clearance, getTerrainHeight(p.x, p.z) - p.y);
+        }
+        modelMatrix[3].y += clearance + .05f; // small margin for triangle interpolation
+    }
+
 	void draw(GLuint program, const glm::mat4& vp, const Sunlight* sun) {
         glUseProgram(program);
         if (sun) {
@@ -896,133 +916,6 @@ void initialize(glm::vec3 scale, GLuint shader, GLuint texture) {
     }
 };
 
-struct Floor {
-	glm::vec3 position;		// Position of the box 
-	glm::vec3 scale;		// Size of the box in each axis
-	
-	GLfloat vertex_buffer_data[72] = {	// Vertex definition for a canonical box
-		// Front face
-		-1.0f, -1.0f, 1.0f, 
-		1.0f, -1.0f, 1.0f, 
-		1.0f, 1.0f, 1.0f, 
-		-1.0f, 1.0f, 1.0f, 
-		
-		// Back face 
-		1.0f, -1.0f, -1.0f, 
-		-1.0f, -1.0f, -1.0f, 
-		-1.0f, 1.0f, -1.0f, 
-		1.0f, 1.0f, -1.0f,
-		
-		// Left face
-		-1.0f, -1.0f, -1.0f, 
-		-1.0f, -1.0f, 1.0f, 
-		-1.0f, 1.0f, 1.0f, 
-		-1.0f, 1.0f, -1.0f, 
-
-		// Right face 
-		1.0f, -1.0f, 1.0f, 
-		1.0f, -1.0f, -1.0f, 
-		1.0f, 1.0f, -1.0f, 
-		1.0f, 1.0f, 1.0f,
-
-		// Top face
-		-1.0f, 1.0f, 1.0f, 
-		1.0f, 1.0f, 1.0f, 
-		1.0f, 1.0f, -1.0f, 
-		-1.0f, 1.0f, -1.0f, 
-
-		// Bottom face
-		-1.0f, -1.0f, -1.0f, 
-		1.0f, -1.0f, -1.0f, 
-		1.0f, -1.0f, 1.0f, 
-		-1.0f, -1.0f, 1.0f, 
-	};
-
-	GLuint index_buffer_data[36] = {		// 12 triangle faces of a box
-		0, 1, 2, 	
-		0, 2, 3, 
-		
-		4, 5, 6, 
-		4, 6, 7, 
-
-		8, 9, 10, 
-		8, 10, 11, 
-
-		12, 13, 14, 
-		12, 14, 15, 
-
-		16, 17, 18, 
-		16, 18, 19, 
-
-		20, 21, 22, 
-		20, 22, 23, 
-	};
-
-	// OpenGL buffers
-	GLuint vertexArrayID; 
-	GLuint vertexBufferID; 
-	GLuint indexBufferID; 
-    GLuint programID;
-    GLint mvpMatrixID;
-
-    void initialize(glm::vec3 position, glm::vec3 scale, GLuint shader) {
-		this->position = position;
-		this->scale = scale;
-
-		programID = shader;
-
-		// Create a vertex array object
-		glGenVertexArrays(1, &vertexArrayID);
-		glBindVertexArray(vertexArrayID);
-
-		// Create a vertex buffer object to store the vertex data		
-		glGenBuffers(1, &vertexBufferID);
-		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-		glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), vertex_buffer_data, GL_STATIC_DRAW);
-
-		// Create an index buffer object to store the index data that defines triangle faces
-		glGenBuffers(1, &indexBufferID);
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(index_buffer_data), index_buffer_data, GL_STATIC_DRAW);
-
-		mvpMatrixID = glGetUniformLocation(programID, "MVP");
-        }
-
-    void render(glm::mat4 cameraMatrix, const Sunlight& sun) {
-        glUseProgram(programID);
-        sun.apply(programID);
-        glUniform1i(glGetUniformLocation(programID, "useTexture"), GL_FALSE);
-        glBindVertexArray(vertexArrayID);
-
-		glEnableVertexAttribArray(0);
-		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-
-        glm::mat4 modelMatrix = glm::translate(glm::mat4(1.0f), position);
-        modelMatrix = glm::scale(modelMatrix, scale);
-
-		glUniformMatrix4fv(glGetUniformLocation(programID, "model"), 1, GL_FALSE, &modelMatrix[0][0]);
-		glm::mat4 mvp = cameraMatrix * modelMatrix;
-		glUniformMatrix4fv(mvpMatrixID, 1, GL_FALSE, &mvp[0][0]);
-
-		// Draw the box
-		glDrawElements(
-			GL_TRIANGLES,      // mode
-			36,    			   // number of indices
-			GL_UNSIGNED_INT,   // type
-			(void*)0           // element array buffer offset
-		);
-
-		glDisableVertexAttribArray(0);
-	}
-
-	void cleanup() {
-		glDeleteBuffers(1, &vertexBufferID);
-		glDeleteBuffers(1, &indexBufferID);
-		glDeleteVertexArrays(1, &vertexArrayID);
-	}
-}; 
-
 int main(void)
 {
 	// Initialise GLFW
@@ -1078,9 +971,8 @@ int main(void)
         glfwTerminate();
         return -1;
     }
-    Floor floor;
-    floor.initialize(glm::vec3(0.0f, -40.0f, 0.0f),
-                     glm::vec3(450.0f, 1.0f, 450.0f), floorShader);
+    Terrain terrain;
+    terrain.initialize(floorShader);
 
 	Skier skier;
     if (!skier.initialize()) {
@@ -1089,15 +981,15 @@ int main(void)
         return -1;
     }
 
-    const glm::vec3 start = floor.position + up * floor.scale.y;
+    const glm::vec3 start(0.f, getTerrainHeight(0, 0), 0.f);
     glm::vec3 position = start;
     const float followDistance = 260.0f;
     const float cameraHeight = 135.0f;
 
 	glm::mat4 viewMatrix, projectionMatrix;
     glm::float32 FoV = 45;
-	glm::float32 zNear = 0.1f; 
-	glm::float32 zFar = 1000.0f;
+	glm::float32 zNear = 1.0f;
+	glm::float32 zFar = 1250.0f;
 	projectionMatrix = glm::perspective(glm::radians(FoV), 4.0f / 3.0f, zNear, zFar);
 
 	double previous = glfwGetTime();
@@ -1124,16 +1016,10 @@ int main(void)
             position += forward * (skier.speed * dt);
         }
 
-        // Allow space for the ski tips even when the skier is sideways.
-        const glm::vec3 bounds = floor.scale - glm::vec3(68.f, 0.f, 68.f);
-        position = glm::clamp(position, start - bounds, start + bounds);
-        const float bodyYaw = skier.heading + glm::radians(90.f) * skier.brake;
-        skier.modelMatrix = glm::rotate(glm::translate(glm::mat4(1.f), position), bodyYaw, up);
-        skier.modelMatrix = glm::scale(skier.modelMatrix, glm::vec3(65.f));
-        skier.modelMatrix = glm::translate(skier.modelMatrix, up * Skis::lift);
-
-        // Use the same animated pose for the shadow and colour passes.
+        position.y = getTerrainHeight(position.x, position.z);
+        terrain.update(position);
         skier.update(static_cast<float>(now));
+        skier.placeOnTerrain(position);
 
         // First pass: render the skier from the sun.
         sun.beginDepthPass(glm::vec3(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1)));
@@ -1147,7 +1033,8 @@ int main(void)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         const glm::vec3 cameraForward(std::sin(skier.cameraHeading), 0, std::cos(skier.cameraHeading));
-        const glm::vec3 eye = position - cameraForward * followDistance + up * cameraHeight;
+        glm::vec3 eye = position - cameraForward * followDistance;
+        eye.y = getTerrainHeight(eye.x, eye.z) + cameraHeight;
         viewMatrix = glm::lookAt(eye, position + up * 60.0f, up);
         glm::mat4 vp = projectionMatrix * viewMatrix;
 
@@ -1155,7 +1042,7 @@ int main(void)
         glDepthMask(GL_FALSE);
         skybox.render(projectionMatrix * glm::mat4(glm::mat3(viewMatrix)));
         glDepthMask(GL_TRUE);
-		floor.render(vp, sun);
+		terrain.render(vp, sun);
         skier.draw(skier.programID, vp, &sun);
 
 		// Swap buffers
@@ -1167,7 +1054,7 @@ int main(void)
 
 	// Clean up
     skier.cleanup();
-    floor.cleanup();
+    terrain.cleanup();
     sun.cleanup();
     glDeleteProgram(floorShader);
     skybox.cleanup();
