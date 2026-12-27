@@ -14,7 +14,9 @@
 #include <tiny_gltf.h>
 
 #include <render/shader.h>
+#include <render/skis.h>
 
+#include <algorithm>
 #include <vector>
 #include <iomanip>
 #include <iostream>
@@ -24,15 +26,8 @@
 static GLFWwindow *window;
 static void key_callback(GLFWwindow *window, int key, int scancode, int action, int mode);
 
-// OpenGL camera view parameters
-static glm::vec3 eye_center;
-static glm::vec3 lookat(0, 0, 0);
-static glm::vec3 up(0, 1, 0);
+static const glm::vec3 up(0, 1, 0);
 
-// View control 
-static float viewAzimuth = 0.f;
-static float viewPolar = 1.4f;
-static float viewDistance = 300.0f;
 // Direction of sunlight travelling towards the snow.
 struct Sunlight {
     static constexpr int resolution = 2048;
@@ -95,14 +90,13 @@ static GLuint LoadTextureTileBox(const char *texture_file_path) {
     glBindTexture(GL_TEXTURE_2D, texture);  
 
     // To tile textures on a box, we set wrapping to repeat
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);	
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
     if (img) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
-        glGenerateMipmap(GL_TEXTURE_2D);
     } else {
         std::cout << "Failed to load texture " << texture_file_path << std::endl;
     }
@@ -112,6 +106,8 @@ static GLuint LoadTextureTileBox(const char *texture_file_path) {
 }
 
 struct Skier {
+    Skis skis;
+    GLuint palette = 0;
 	GLuint programID = 0, depthProgram = 0;
     glm::mat4 modelMatrix{1.f};
 
@@ -143,36 +139,36 @@ struct Skier {
 	struct SamplerObject {
 		std::vector<float> input;
 		std::vector<glm::vec4> output;
-		int interpolation;
 	};
-	struct ChannelObject {
-		int sampler;
-		std::string targetPath;
-		int targetNode;
-	}; 
 	struct AnimationObject {
+		float duration = 0.0f;
 		std::vector<SamplerObject> samplers;	// Animation data
 	};
 	std::vector<AnimationObject> animationObjects;
 
-	glm::mat4 getNodeTransform(const tinygltf::Node& node) {
-		glm::mat4 transform(1.0f); 
+	struct Pose {
+		glm::vec3 translation{0.0f};
+		glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+		glm::vec3 scale{1.0f};
 
-		if (node.matrix.size() == 16) {
-			transform = glm::make_mat4(node.matrix.data());
-		} else {
-			if (node.translation.size() == 3) {
-				transform = glm::translate(transform, glm::vec3(node.translation[0], node.translation[1], node.translation[2]));
-			}
+		explicit Pose(const tinygltf::Node& node) {
+			if (node.translation.size() == 3) translation = glm::make_vec3(node.translation.data());
+			if (node.scale.size() == 3) scale = glm::make_vec3(node.scale.data());
 			if (node.rotation.size() == 4) {
-				glm::quat q(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2]);
-				transform *= glm::mat4_cast(q);
-			}
-			if (node.scale.size() == 3) {
-				transform = glm::scale(transform, glm::vec3(node.scale[0], node.scale[1], node.scale[2]));
+				const auto& q = node.rotation;
+				rotation = glm::quat(q[3], q[0], q[1], q[2]);
 			}
 		}
-		return transform;
+
+		glm::mat4 matrix() const {
+			return glm::scale(glm::translate(glm::mat4(1.0f), translation)
+				* glm::mat4_cast(rotation), scale);
+		}
+	};
+
+	glm::mat4 getNodeTransform(const tinygltf::Node& node) {
+		if (node.matrix.size() == 16) return glm::mat4(glm::make_mat4(node.matrix.data()));
+		return Pose(node).matrix();
 	}
 
 	void computeLocalNodeTransform(const tinygltf::Model& model, 
@@ -259,29 +255,6 @@ struct Skier {
 		return skinObjects;
 	}
 
-	int findKeyframeIndex(const std::vector<float>& times, float animationTime) 
-	{
-		int left = 0;
-		int right = times.size() - 1;
-
-		while (left <= right) {
-			int mid = (left + right) / 2;
-
-			if (mid + 1 < times.size() && times[mid] <= animationTime && animationTime < times[mid + 1]) {
-				return mid;
-			}
-			else if (times[mid] > animationTime) {
-				right = mid - 1;
-			}
-			else { // animationTime >= times[mid + 1]
-				left = mid + 1;
-			}
-		}
-
-		// Target not found
-		return times.size() - 2;
-	}
-
 	std::vector<AnimationObject> prepareAnimation(const tinygltf::Model &model) 
 	{
 		std::vector<AnimationObject> animationObjects;
@@ -310,6 +283,10 @@ struct Skier {
 					samplerObject.input[i] = *reinterpret_cast<const float*>(inputPtr + i * stride);
 				}
 				
+				if (!samplerObject.input.empty()) {
+					animationObject.duration = std::max(animationObject.duration, samplerObject.input.back());
+				}
+
 				const tinygltf::Accessor &outputAccessor = model.accessors[sampler.output];
 				const tinygltf::BufferView &outputBufferView = model.bufferViews[outputAccessor.bufferView];
 				const tinygltf::Buffer &outputBuffer = model.buffers[outputBufferView.buffer];
@@ -322,7 +299,7 @@ struct Skier {
 				int outputStride = outputAccessor.ByteStride(outputBufferView);
 				
 				// Output values
-				samplerObject.output.resize(outputAccessor.count);
+				samplerObject.output.resize(outputAccessor.count, glm::vec4(0.0f));
 				
 				for (size_t i = 0; i < outputAccessor.count; ++i) {
 
@@ -344,6 +321,105 @@ struct Skier {
 		return animationObjects;
 	}
 
+    enum class Animation { Idle, Stop, TurnLeft, TurnRight, Accelerate };
+    Animation action = Animation::Idle;
+    float turn = 0.f, brake = 0.f, tuck = 0.f;
+    float heading = 0.f, cameraHeading = 0.f;
+    static constexpr float cruiseSpeed = 140.f;
+    float speed = cruiseSpeed;
+
+    void advance(Animation next, float dt) {
+        action = next;
+        const float steer = action == Animation::TurnLeft ? 1.f :
+                            action == Animation::TurnRight ? -1.f : 0.f;
+        const bool stopping = action == Animation::Stop;
+        // Blend from the current pose, including when a turn is interrupted.
+        const float blend = 1.f - std::exp(-8.f * dt);
+        turn += (steer - turn) * blend;
+        brake += (float(stopping) - brake) * (1.f - std::exp(-6.f * dt));
+        tuck += (float(action == Animation::Accelerate) - tuck) * blend;
+
+        // Only braking affects speed. Clamp to zero so S never reverses travel.
+        speed = glm::clamp(speed + (stopping ? -100.f : 125.f) * dt, 0.f, cruiseSpeed);
+        if (!stopping) heading += glm::radians(100.f) * turn * dt;
+        // Follow the travel heading with a short lag, independent of the skid.
+        cameraHeading += (heading - cameraHeading) * (1.f - std::exp(-5.f * dt));
+    }
+
+    void resetMotion() {
+        action = Animation::Idle;
+        turn = brake = tuck = heading = cameraHeading = 0.f;
+        speed = cruiseSpeed;
+    }
+
+    void applySkiingPose(std::vector<Pose>& poses) {
+        auto rx = [](float d) { return glm::angleAxis(glm::radians(d), glm::vec3(1,0,0)); };
+        auto ry = [](float d) { return glm::angleAxis(glm::radians(d), glm::vec3(0,1,0)); };
+        auto rz = [](float d) { return glm::angleAxis(glm::radians(d), glm::vec3(0,0,1)); };
+
+        // Local +X is the skier's left. During a sideways stop it points uphill.
+        const float bank = -21.f * turn - 24.f * brake;
+        glm::quat spinePitch = rx(0);
+        Pose *neck = nullptr, *head = nullptr;
+        for (size_t i = 0; i < model.nodes.size(); ++i) {
+            const auto& name = model.nodes[i].name;
+            Pose& pose = poses[i];
+            if (name == "mixamorig:Hips") {
+                pose.translation = glm::vec3(0, .83f, -.06f);
+                pose.rotation = rx(0);
+            } else if (name == "mixamorig:Spine" || name == "mixamorig:Spine1" ||
+                       name == "mixamorig:Spine2" || name == "mixamorig:Neck" ||
+                       name == "mixamorig:Head") {
+                const auto q = pose.rotation;
+                pose.rotation = glm::normalize(glm::quat(q.w, q.x, 0.f, 0.f));
+                if (name == "mixamorig:Neck") neck = &pose;
+                else if (name == "mixamorig:Head") head = &pose;
+                else {
+                    spinePitch = spinePitch * pose.rotation;
+                    if (name == "mixamorig:Spine")
+                        pose.rotation = rz(bank) * rx(17.f * tuck) * pose.rotation;
+                }
+            }
+
+            const float side = name.find("Left") != std::string::npos ? 1.f : -1.f;
+            const float outside = std::max(0.f, -turn * side);
+            // Straighten the outside thigh slightly and flex the shin to keep
+            // the same ankle height. Cancel both rotations at the ski.
+            const float thigh = -40.f + 6.f * outside;
+            const float shin = glm::degrees(std::acos(std::cos(glm::radians(20.f)) +
+                (.270f / .346f) * (std::cos(glm::radians(-40.f)) - std::cos(glm::radians(thigh)))));
+            if (name == "mixamorig:LeftUpLeg" || name == "mixamorig:RightUpLeg")
+                pose.rotation = rx(thigh);
+            else if (name == "mixamorig:LeftLeg" || name == "mixamorig:RightLeg")
+                pose.rotation = rx(shin - thigh);
+            else if (name == "mixamorig:LeftFoot" || name == "mixamorig:RightFoot")
+                pose.rotation = rx(-shin);
+            else if (name == "mixamorig:LeftToeBase" || name == "mixamorig:RightToeBase")
+                pose.rotation = rx(0);
+
+            // Sweep both arms back, then fold the forearms towards the lower back.
+            if (name == "mixamorig:LeftShoulder" || name == "mixamorig:RightShoulder")
+                pose.rotation = glm::slerp(pose.rotation, rx(0), tuck);
+            else if (name == "mixamorig:LeftArm" || name == "mixamorig:RightArm")
+                pose.rotation = glm::slerp(pose.rotation, rx(-63.f) * ry(80.f * side), tuck);
+            else if (name == "mixamorig:LeftForeArm" || name == "mixamorig:RightForeArm")
+                pose.rotation = glm::slerp(pose.rotation, ry(97.f * side), tuck);
+            else if (name == "mixamorig:LeftHand" || name == "mixamorig:RightHand")
+                pose.rotation = glm::slerp(pose.rotation, rx(0), tuck);
+        }
+
+        // Split the counter-turn across neck and head in travel space. Applying
+        // yaw directly in the tilted neck frame would point the face uphill.
+        if (neck && head) {
+            const auto body = ry(90.f * brake) * rz(bank) * rx(17.f * tuck) * spinePitch;
+            const auto neckPitch = spinePitch * neck->rotation;
+            const auto neckTarget = ry(45.f * brake) * rz(-21.f * turn) * rx(8.5f * tuck) * neckPitch;
+            const auto gaze = rz(-21.f * turn) * neckPitch * head->rotation;
+            neck->rotation = glm::inverse(body) * neckTarget;
+            head->rotation = glm::inverse(neckTarget) * gaze;
+        }
+    }
+
 	void updateAnimation(
 		const tinygltf::Model &model, 
 		const tinygltf::Animation &anim, 
@@ -351,62 +427,53 @@ struct Skier {
 		float time,
 		std::vector<glm::mat4> &nodeTransforms) 
 	{
-		// There are many channels so we have to accumulate the transforms 
-		for (const auto &channel : anim.channels) {
-			
-			int targetNodeIndex = channel.target_node;
-			const auto &sampler = anim.samplers[channel.sampler];
-			
-			// Access output (value) data for the channel
-			const tinygltf::Accessor &outputAccessor = model.accessors[sampler.output];
-			const tinygltf::BufferView &outputBufferView = model.bufferViews[outputAccessor.bufferView];
-			const tinygltf::Buffer &outputBuffer = model.buffers[outputBufferView.buffer];
+		// Channels replace individual components of the original local pose.
+		std::vector<Pose> poses;
+		poses.reserve(model.nodes.size());
+		for (const auto& node : model.nodes) poses.emplace_back(node);
 
-			// Calculate current animation time (wrap if necessary)
-			const std::vector<float> &times = animationObject.samplers[channel.sampler].input;
-			float animationTime = fmod(time, times.back());
-			
-			// ----------------------------------------------------------
-			// ----------------------------------------------------------
-			int keyframeIndex = findKeyframeIndex(times, animationTime); 
+		// Loop the whole clip together. Shorter tracks hold their last key.
+		float t = animationObject.duration > 0 ? std::fmod(time, animationObject.duration) : 0;
+		if (t < 0) t += animationObject.duration;
+		for (const auto& channel : anim.channels) {
+			const auto& track = animationObject.samplers[channel.sampler];
+			const auto& times = track.input;
+			if (times.empty()) continue;
 
-			const unsigned char *outputPtr = &outputBuffer.data[outputBufferView.byteOffset + outputAccessor.byteOffset];
-			const float *outputBuf = reinterpret_cast<const float*>(outputPtr);
+			const auto upper = std::upper_bound(times.begin(), times.end(), t);
+			const size_t a = upper == times.begin() ? 0 : (upper - times.begin()) - 1;
+			const size_t b = upper == times.end() ? a : upper - times.begin();
+			float alpha = 0.0f;
+			if (a != b && anim.samplers[channel.sampler].interpolation != "STEP")
+				alpha = (t - times[a]) / (times[b] - times[a]);
 
-			// -----------------------------------------------------------
-			// TODO: Add interpolation for smooth animation
-			// -----------------------------------------------------------
-			float alpha = (animationTime - times[keyframeIndex]) /
-                  (times[keyframeIndex + 1] - times[keyframeIndex]);
-
-			if (channel.target_path == "translation") {
-				glm::vec3 translation0, translation1;
-				memcpy(&translation0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
-				memcpy(&translation1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
-				glm::vec3 translation = translation0 + alpha * (translation1 - translation0);
-
-				nodeTransforms[targetNodeIndex] = glm::translate(nodeTransforms[targetNodeIndex], translation);
-				
-			} else if (channel.target_path == "rotation") {
-				glm::quat rotation0, rotation1;
-				memcpy(&rotation0, outputPtr + keyframeIndex * 4 * sizeof(float), 4 * sizeof(float));
-				memcpy(&rotation1, outputPtr + (keyframeIndex + 1) * 4 * sizeof(float), 4 * sizeof(float));
-				glm::quat rotation = glm::slerp(rotation0, rotation1, alpha);
-				nodeTransforms[targetNodeIndex] *= glm::mat4_cast(rotation);
+			auto& pose = poses[channel.target_node];
+			const auto& x = track.output[a];
+			const auto& y = track.output[b];
+			if (channel.target_path == "rotation") {
+				// glTF stores xyzw, GLM's quaternion constructor takes wxyz.
+				glm::quat q0(x.w, x.x, x.y, x.z), q1(y.w, y.x, y.y, y.z);
+				pose.rotation = glm::normalize(glm::slerp(q0, q1, alpha));
+			} else if (channel.target_path == "translation") {
+				pose.translation = glm::mix(glm::vec3(x), glm::vec3(y), alpha);
 			} else if (channel.target_path == "scale") {
-				glm::vec3 scale0, scale1;
-				memcpy(&scale0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
-				memcpy(&scale1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
-				glm::vec3 scale = scale0 + alpha * (scale1 - scale0);
-				nodeTransforms[targetNodeIndex] = glm::scale(nodeTransforms[targetNodeIndex], scale);
+				pose.scale = glm::mix(glm::vec3(x), glm::vec3(y), alpha);
 			}
+		}
+
+		if (anim.name == "crouch") {
+            applySkiingPose(poses);
+      }
+		for (size_t i = 0; i < poses.size(); ++i) {
+			const auto& node = model.nodes[i];
+			nodeTransforms[i] = node.matrix.empty() ? poses[i].matrix() : getNodeTransform(node);
 		}
 	}
 
 	void updateSkinning(const std::vector<glm::mat4> &nodeTransforms) {
 
 		// -------------------------------------------------
-		// TODO: Recompute joint matrices 
+
 		// -------------------------------------------------
 		for (size_t i = 0; i < model.skins.size(); i++) {
 			const tinygltf::Skin &skin = model.skins[i];
@@ -428,10 +495,9 @@ struct Skier {
 	void update(float time) {
 
 		// -------------------------------------------------
-		// TODO: your code here 
-		// -------------------------------------------------
-		const tinygltf::Animation &animation = model.animations[0];
-		const AnimationObject &animationObject = animationObjects[0];
+		if (model.animations.empty()) return;
+		const tinygltf::Animation &animation = model.animations[16];
+		const AnimationObject &animationObject = animationObjects[16];
 
 		std::vector<glm::mat4> nodeTransforms(model.nodes.size(), glm::mat4(1.0f));
 		updateAnimation(model, animation, animationObject, time, nodeTransforms);
@@ -461,18 +527,42 @@ struct Skier {
 		return res;
 	}
 
-	bool initialize(float floorY) {
-        modelMatrix = glm::scale(glm::translate(glm::mat4(1.f), glm::vec3(0, floorY, 0)), glm::vec3(65.f));
+	bool initialize() {
 		if (!loadModel(model, "../lab2/skier_n8syvt.glb")) {
             return false;
         }
 
-        // Prepare buffers for rendering 
+        // All skier meshes share one glTF base-colour palette.
+        if (model.materials.empty()) return false;
+        const int index = model.materials.front().pbrMetallicRoughness.baseColorTexture.index;
+        if (index < 0 || size_t(index) >= model.textures.size()) return false;
+        const int source = model.textures[index].source;
+        if (source < 0 || size_t(source) >= model.images.size()) return false;
+        const auto& image = model.images[source];
+        if (image.image.empty() || image.bits != 8 ||
+            (image.component != 3 && image.component != 4)) return false;
+
+        glGenTextures(1, &palette);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, palette);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        // Decode sRGB before the fragment shader applies lighting.
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8, image.width, image.height, 0,
+                     image.component == 4 ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, image.image.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+		// Prepare buffers for rendering
 		uploadBuffers();
         primitiveObjects = bindModel(model);
 
 		// Prepare joint matrices
 		skinObjects = prepareSkinning(model);
+        if (skinObjects.empty()) return false;
+        skis.initialize(model);
 
 		// Prepare animation data 
 		animationObjects = prepareAnimation(model);
@@ -585,7 +675,10 @@ struct Skier {
         glUseProgram(program);
         if (sun) {
             sun->apply(program);
-            glUniform1i(glGetUniformLocation(program, "useTexture"), GL_FALSE);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, palette);
+            glUniform1i(glGetUniformLocation(program, "textureSampler"), 0);
+            glUniform1i(glGetUniformLocation(program, "useTexture"), GL_TRUE);
         }
         glUniformMatrix4fv(glGetUniformLocation(program, "VP"), 1, GL_FALSE, &vp[0][0]);
         glUniformMatrix4fv(glGetUniformLocation(program, "model"), 1, GL_FALSE, &modelMatrix[0][0]);
@@ -598,10 +691,12 @@ struct Skier {
             glBindVertexArray(primitive.vao);
             glDrawElements(primitive.mode, primitive.count, primitive.type, BUFFER_OFFSET(primitive.offset));
         }
-        glBindVertexArray(0);
+        skis.draw();
     }
 
     void cleanup() {
+        skis.cleanup();
+        glDeleteTextures(1, &palette);
         for (const auto& primitive : primitiveObjects)
             glDeleteVertexArrays(1, &primitive.vao);
         for (const auto& buffer : vbos)
@@ -675,40 +770,40 @@ GLfloat vertex_buffer_data[72] = {
 
 	GLfloat uv_buffer_data[48]{
 		// Right (neg X)
-        0.5f, 0.6667f,
-        0.75f, 0.6667f,
-        0.75f, 0.3333f,
-        0.5f, 0.3333f,
+        0.5f, 2.0f/3.0f,
+        0.75f, 2.0f/3.0f,
+        0.75f, 1.0f/3.0f,
+        0.5f, 1.0f/3.0f,
 
 		// Left (pos X)
-        0.0f, 0.6667f,
-        0.25f, 0.6667f,
-        0.25f, 0.3333f,
-        0.0f, 0.3333f,
+        0.0f, 2.0f/3.0f,
+        0.25f, 2.0f/3.0f,
+        0.25f, 1.0f/3.0f,
+        0.0f, 1.0f/3.0f,
 
 		// In front (pos Z)
-		0.25f, 0.6667f,
-        0.5f, 0.6667f,
-        0.5f, 0.3333f,
-        0.25f, 0.3333f,
+		0.25f, 2.0f/3.0f,
+        0.5f, 2.0f/3.0f,
+        0.5f, 1.0f/3.0f,
+        0.25f, 1.0f/3.0f,
 
 		// Behind (neg Z)
-		0.75f, 0.6667f,
-		1.0f, 0.6667f,
-		1.0f, 0.3333f,
-		0.75f, 0.3333f,
+		0.75f, 2.0f/3.0f,
+		1.0f, 2.0f/3.0f,
+		1.0f, 1.0f/3.0f,
+		0.75f, 1.0f/3.0f,
 
 		// Bottom (neg Y) 
-		0.25f, 0.3333f,
-		0.5f, 0.3333f,
+		0.25f, 1.0f/3.0f,
+		0.5f, 1.0f/3.0f,
 		0.5f, 0.0f,
 		0.25f, 0.0f,
 
 		// Top (pos Y)
 		0.25f, 1.0f,
 		0.5f, 1.0f,
-		0.5f, 0.6667f,
-		0.25f, 0.6667f
+		0.5f, 2.0f/3.0f,
+		0.25f, 2.0f/3.0f
 	};
 
 	GLuint vertexArrayID; 
@@ -988,17 +1083,16 @@ int main(void)
                      glm::vec3(450.0f, 1.0f, 450.0f), floorShader);
 
 	Skier skier;
-    if (!skier.initialize(floor.position.y + floor.scale.y)) {
+    if (!skier.initialize()) {
         std::cerr << "Could not initialize skier." << std::endl;
         glfwTerminate();
         return -1;
     }
 
-    // Camera setup
-    eye_center.y = viewDistance * cos(viewPolar);
-    eye_center.x = viewDistance * cos(viewAzimuth);
-    eye_center.z = viewDistance * sin(viewAzimuth);
-
+    const glm::vec3 start = floor.position + up * floor.scale.y;
+    glm::vec3 position = start;
+    const float followDistance = 260.0f;
+    const float cameraHeight = 135.0f;
 
 	glm::mat4 viewMatrix, projectionMatrix;
     glm::float32 FoV = 45;
@@ -1010,9 +1104,36 @@ int main(void)
     do
     {
         double now = glfwGetTime();
-        int turn = glfwGetKey(window, GLFW_KEY_D) - glfwGetKey(window, GLFW_KEY_A);
-        sun.azimuth += turn * float(now - previous);
+        const float dt = std::min(float(now - previous), 0.1f);
         previous = now;
+        using Action = Skier::Animation;
+        const int steer = glfwGetKey(window, GLFW_KEY_A) - glfwGetKey(window, GLFW_KEY_D);
+        Action next = Action::Idle;
+        if (glfwGetKey(window, GLFW_KEY_S)) next = Action::Stop;
+        else if (steer > 0) next = Action::TurnLeft;
+        else if (steer < 0) next = Action::TurnRight;
+        else if (glfwGetKey(window, GLFW_KEY_W)) next = Action::Accelerate;
+        sun.azimuth += dt * (glfwGetKey(window, GLFW_KEY_RIGHT) - glfwGetKey(window, GLFW_KEY_LEFT));
+
+        if (glfwGetKey(window, GLFW_KEY_R)) {
+            position = start;
+            skier.resetMotion();
+        } else {
+            skier.advance(next, dt);
+            const glm::vec3 forward(std::sin(skier.heading), 0, std::cos(skier.heading));
+            position += forward * (skier.speed * dt);
+        }
+
+        // Allow space for the ski tips even when the skier is sideways.
+        const glm::vec3 bounds = floor.scale - glm::vec3(68.f, 0.f, 68.f);
+        position = glm::clamp(position, start - bounds, start + bounds);
+        const float bodyYaw = skier.heading + glm::radians(90.f) * skier.brake;
+        skier.modelMatrix = glm::rotate(glm::translate(glm::mat4(1.f), position), bodyYaw, up);
+        skier.modelMatrix = glm::scale(skier.modelMatrix, glm::vec3(65.f));
+        skier.modelMatrix = glm::translate(skier.modelMatrix, up * Skis::lift);
+
+        // Use the same animated pose for the shadow and colour passes.
+        skier.update(static_cast<float>(now));
 
         // First pass: render the skier from the sun.
         sun.beginDepthPass(glm::vec3(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1)));
@@ -1025,10 +1146,15 @@ int main(void)
         glViewport(0, 0, width, height);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-		viewMatrix = glm::lookAt(eye_center, lookat, up);
-		glm::mat4 vp = projectionMatrix * viewMatrix;
+        const glm::vec3 cameraForward(std::sin(skier.cameraHeading), 0, std::cos(skier.cameraHeading));
+        const glm::vec3 eye = position - cameraForward * followDistance + up * cameraHeight;
+        viewMatrix = glm::lookAt(eye, position + up * 60.0f, up);
+        glm::mat4 vp = projectionMatrix * viewMatrix;
 
-		skybox.render(vp);
+        // The distant sky follows camera rotation only and never occludes the snow.
+        glDepthMask(GL_FALSE);
+        skybox.render(projectionMatrix * glm::mat4(glm::mat3(viewMatrix)));
+        glDepthMask(GL_TRUE);
 		floor.render(vp, sun);
         skier.draw(skier.programID, vp, &sun);
 
@@ -1057,42 +1183,6 @@ int main(void)
 // Is called whenever a key is pressed/released via GLFW
 void key_callback(GLFWwindow *window, int key, int scancode, int action, int mode)
 {
-	if (key == GLFW_KEY_R && action == GLFW_PRESS)
-	{
-		viewAzimuth = 0.f;
-		viewPolar = 0.f;
-		eye_center.y = viewDistance * cos(viewPolar);
-		eye_center.x = viewDistance * cos(viewAzimuth);
-		eye_center.z = viewDistance * sin(viewAzimuth);
-		std::cout << "Reset." << std::endl;
-	}
-
-	if (key == GLFW_KEY_UP && (action == GLFW_REPEAT || action == GLFW_PRESS))
-	{
-		viewPolar -= 0.1f;
-		eye_center.y = viewDistance * cos(viewPolar);
-	}
-
-	if (key == GLFW_KEY_DOWN && (action == GLFW_REPEAT || action == GLFW_PRESS))
-	{
-		viewPolar += 0.1f;
-		eye_center.y = viewDistance * cos(viewPolar);
-	}
-
-	if (key == GLFW_KEY_LEFT && (action == GLFW_REPEAT || action == GLFW_PRESS))
-	{
-		viewAzimuth -= 0.1f;
-		eye_center.x = viewDistance * cos(viewAzimuth);
-		eye_center.z = viewDistance * sin(viewAzimuth);
-	}
-
-	if (key == GLFW_KEY_RIGHT && (action == GLFW_REPEAT || action == GLFW_PRESS))
-	{
-		viewAzimuth += 0.1f;
-		eye_center.x = viewDistance * cos(viewAzimuth);
-		eye_center.z = viewDistance * sin(viewAzimuth);
-	}
-
 	if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
 		glfwSetWindowShouldClose(window, GL_TRUE);
 }
