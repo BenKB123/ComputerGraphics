@@ -10,6 +10,7 @@ uniform vec3 lightDirection;
 uniform sampler2D shadowMap;
 uniform sampler2D textureSampler;
 uniform bool useTexture;
+uniform vec3 solidColor = vec3(1.0);
 
 float calculateShadow(vec4 position, float cosTheta)
 {
@@ -31,7 +32,7 @@ float calculateShadow(vec4 position, float cosTheta)
 
 void main()
 {
-    vec3 baseColor = useTexture ? texture(textureSampler, uv).rgb : vec3(1.0);
+    vec3 baseColor = useTexture ? texture(textureSampler, uv).rgb : solidColor;
     float diffuse = max(dot(normalize(worldNormal), -lightDirection), 0.0);
     float shadow = calculateShadow(lightSpacePosition, diffuse);
     vec3 sunlight = vec3(3.2, 3.0, 2.7);

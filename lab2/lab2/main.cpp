@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <vector>
 #include <iomanip>
+#include <sstream>
 #include <iostream>
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -59,8 +60,8 @@ struct Sunlight {
 
     void beginDepthPass(glm::vec3 focus) {
         direction = glm::normalize(glm::vec3(-cos(azimuth), -1.15f, -sin(azimuth)));
-        glm::mat4 lightView = glm::lookAt(focus - direction * 250.f, focus, up);
-        lightSpaceMatrix = glm::ortho(-110.f, 110.f, -110.f, 110.f, 1.f, 500.f) * lightView;
+        glm::mat4 lightView = glm::lookAt(focus - direction * 2000.f, focus, up);
+        lightSpaceMatrix = glm::ortho(-1500.f, 1500.f, -1500.f, 1500.f, 1.f, 4000.f) * lightView;
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glViewport(0, 0, resolution, resolution);
         glClear(GL_DEPTH_BUFFER_BIT);
@@ -83,6 +84,7 @@ struct Sunlight {
 };
 
 #include <render/terrain.h>
+#include <render/snow_tree.h>
 
 static GLuint LoadTextureTileBox(const char *texture_file_path) {
     int w, h, channels;
@@ -327,7 +329,7 @@ struct Skier {
     Animation action = Animation::Idle;
     float turn = 0.f, brake = 0.f, tuck = 0.f;
     float heading = 0.f, cameraHeading = 0.f;
-    static constexpr float cruiseSpeed = 140.f;
+    static constexpr float cruiseSpeed = 440.f;
     float speed = cruiseSpeed;
 
     void advance(Animation next, float dt) {
@@ -952,6 +954,10 @@ int main(void)
 		return -1;
 	}
 
+    std::cout << "GPU vendor: " << glGetString(GL_VENDOR)
+              << "\nGPU renderer: " << glGetString(GL_RENDERER)
+              << "\nOpenGL version: " << glGetString(GL_VERSION) << std::endl;
+
 	// Background
 	glClearColor(0.2f, 0.2f, 0.25f, 0.0f);
 
@@ -972,11 +978,18 @@ int main(void)
         return -1;
     }
     Terrain terrain;
-    terrain.initialize(floorShader);
+    terrain.initialize(floorShader, "../lab2/snow_texture.png");
 
 	Skier skier;
     if (!skier.initialize()) {
         std::cerr << "Could not initialize skier." << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+
+    SnowTrees trees;
+    if (!trees.initialize()) {
+        std::cerr << "Could not initialize snow tree." << std::endl;
         glfwTerminate();
         return -1;
     }
@@ -989,10 +1002,12 @@ int main(void)
 	glm::mat4 viewMatrix, projectionMatrix;
     glm::float32 FoV = 45;
 	glm::float32 zNear = 1.0f;
-	glm::float32 zFar = 1250.0f;
+	glm::float32 zFar = 3750.0f;
 	projectionMatrix = glm::perspective(glm::radians(FoV), 4.0f / 3.0f, zNear, zFar);
 
-	double previous = glfwGetTime();
+    double previous = glfwGetTime();
+    double sampleStart = previous;
+    unsigned frames = 0;
     do
     {
         double now = glfwGetTime();
@@ -1018,11 +1033,13 @@ int main(void)
 
         position.y = getTerrainHeight(position.x, position.z);
         terrain.update(position);
+        trees.update(terrain);
         skier.update(static_cast<float>(now));
         skier.placeOnTerrain(position);
 
         // First pass: render the skier from the sun.
         sun.beginDepthPass(glm::vec3(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1)));
+        trees.draw(sun.lightSpaceMatrix, nullptr);
         skier.draw(skier.depthProgram, sun.lightSpaceMatrix, nullptr);
 
         // Second pass: restore the camera viewport and shade the snow and skier.
@@ -1043,17 +1060,33 @@ int main(void)
         skybox.render(projectionMatrix * glm::mat4(glm::mat3(viewMatrix)));
         glDepthMask(GL_TRUE);
 		terrain.render(vp, sun);
+        trees.draw(vp, &sun);
         skier.draw(skier.programID, vp, &sun);
 
 		// Swap buffers
 		glfwSwapBuffers(window);
 		glfwPollEvents();
 
+        // Measure wall time including buffer swaps, independently of capped physics dt.
+        ++frames;
+        const double sampleEnd = glfwGetTime();
+        const double elapsed = sampleEnd - sampleStart;
+        if (elapsed >= 1.0) {
+            std::ostringstream title;
+            title << "Lab 2 | " << std::fixed << std::setprecision(1)
+                  << frames / elapsed << " FPS | " << std::setprecision(2)
+                  << 1000.0 * elapsed / frames << " ms/frame";
+            glfwSetWindowTitle(window, title.str().c_str());
+            frames = 0;
+            sampleStart = sampleEnd;
+        }
+
 	} // Check if the ESC key was pressed or the window was closed
 	while (!glfwWindowShouldClose(window));
 
 	// Clean up
     skier.cleanup();
+    trees.cleanup();
     terrain.cleanup();
     sun.cleanup();
     glDeleteProgram(floorShader);

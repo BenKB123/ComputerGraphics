@@ -14,6 +14,7 @@ void main()
     vec4 position = vec4(vertexPosition, 1.0);
     worldNormal = vertexNormal;
     lightSpacePosition = lightSpaceMatrix * position;
-    uv = vec2(0.0);
+    // World-space mapping keeps the snow aligned across chunk edges.
+    uv = vertexPosition.xz / 100.0;
     gl_Position = VP * position;
 }
