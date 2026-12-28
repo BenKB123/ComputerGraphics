@@ -4,6 +4,8 @@ layout(location = 1) in vec3 vertexNormal;
 layout(location = 2) in vec4 baseHeight;
 layout(location = 3) in vec2 yaw;
 
+layout(location = 4) in vec2 vertexUV;
+
 uniform mat4 VP;
 uniform mat4 lightSpaceMatrix;
 out vec4 lightSpacePosition;
@@ -19,6 +21,6 @@ void main()
     worldNormal = vertexNormal;
     worldNormal.xz = rotation * vertexNormal.xz;
     lightSpacePosition = lightSpaceMatrix * world;
-    uv = vec2(0.0);
+    uv = vertexUV;
     gl_Position = VP * world;
 }

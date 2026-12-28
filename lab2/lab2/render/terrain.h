@@ -11,6 +11,10 @@ inline float getProceduralHeight(float x, float z) {
 constexpr float startingAreaRadius = 3000.f;
 constexpr float transitionWidth = 2000.f;
 
+// World-space XZ coordinates shared by the snow shader and scenery placement.
+const glm::vec2 lakeCenter(0.f, 1900.f);
+constexpr float lakeRadius = 550.f;
+
 inline float getStartingAreaHeight(float /*x*/, float /*z*/) {
     return 0.f;
 }
@@ -60,6 +64,8 @@ struct Terrain {
 
     void initialize(GLuint shader, const char* texturePath) {
         program = shader;
+        glUseProgram(program);
+        glUniform3f(glGetUniformLocation(program, "lake"), lakeCenter.x, lakeCenter.y, lakeRadius);
         // All chunks share one sRGB texture, decoded to linear colour for lighting.
         int width, height, channels;
         auto* pixels = stbi_load(texturePath, &width, &height, &channels, STBI_rgb_alpha);
@@ -137,9 +143,10 @@ struct Terrain {
         }
     }
 
-    void render(const glm::mat4& vp, const Sunlight& sun) const {
+    void render(const glm::mat4& vp, const Sunlight& sun, const glm::vec3& cameraPosition) const {
         glUseProgram(program);
         sun.apply(program);
+        glUniform3fv(glGetUniformLocation(program, "cameraPosition"), 1, &cameraPosition[0]);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, snowTexture);
         glUniform1i(glGetUniformLocation(program, "textureSampler"), 0);

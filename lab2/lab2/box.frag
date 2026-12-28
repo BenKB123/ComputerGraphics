@@ -8,5 +8,7 @@ out vec3 finalColor;
 
 void main()
 {
-    finalColor = useTexture ? color * texture(textureSampler, uv).rgb : color;
+    vec3 sky = useTexture ? color * texture(textureSampler, uv).rgb : color;
+    // Convert the display-encoded atlas to linear colour for the HDR scene.
+    finalColor = pow(sky, vec3(2.2));
 }

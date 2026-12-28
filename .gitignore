@@ -9,6 +9,7 @@ Makefile
 *.o
 *.o.d
 /lab2/lab2/main
+/lab2/lab2/ray_tests
 
 # macOS metadata
 .DS_Store

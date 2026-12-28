@@ -14,6 +14,7 @@
 #include <tiny_gltf.h>
 
 #include <render/shader.h>
+#include <render/framebuffer.h>
 #include <render/skis.h>
 
 #include <algorithm>
@@ -971,7 +972,7 @@ int main(void)
     skybox.initialize(glm::vec3(450.0f), sceneShader, skyboxTexture);
 
     Sunlight sun;
-    GLuint floorShader = LoadShadersFromFile("../lab2/floor.vert", "../lab2/skier.frag");
+    GLuint floorShader = LoadShadersFromFile("../lab2/floor.vert", "../lab2/terrain.frag");
     if (!floorShader || !sun.initialize()) {
         std::cerr << "Could not initialize floor lighting or shadow map." << std::endl;
         glfwTerminate();
@@ -987,9 +988,9 @@ int main(void)
         return -1;
     }
 
-    SnowTrees trees;
-    if (!trees.initialize()) {
-        std::cerr << "Could not initialize snow tree." << std::endl;
+    Scenery scenery;
+    if (!scenery.initialize()) {
+        std::cerr << "Could not initialize trees and rocks." << std::endl;
         glfwTerminate();
         return -1;
     }
@@ -1003,13 +1004,40 @@ int main(void)
     glm::float32 FoV = 45;
 	glm::float32 zNear = 1.0f;
 	glm::float32 zFar = 3750.0f;
-	projectionMatrix = glm::perspective(glm::radians(FoV), 4.0f / 3.0f, zNear, zFar);
+    Framebuffer scene;
+    GLuint tonemap = LoadShadersFromFile("../lab2/shaders/postprocessing/fullscreen.vert",
+                                         "../lab2/shaders/postprocessing/tonemap.frag");
+    if (!tonemap || !scene.initialize({GL_RGBA16F}, true)) {
+        std::cerr << "Could not initialize HDR rendering." << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+    GLuint fullscreenVAO = 0;
+    glGenVertexArrays(1, &fullscreenVAO);
+    glUseProgram(tonemap);
+    glUniform1i(glGetUniformLocation(tonemap, "hdrScene"), 0);
+    glUniform1i(glGetUniformLocation(tonemap, "sceneDepth"), 1);
+    int result = 0;
 
     double previous = glfwGetTime();
     double sampleStart = previous;
     unsigned frames = 0;
     do
     {
+        int width, height;
+        glfwGetFramebufferSize(window, &width, &height);
+        if (width <= 0 || height <= 0) {
+            glfwWaitEvents();
+            sampleStart = previous = glfwGetTime();
+            frames = 0;
+            continue;
+        }
+        if (!scene.resize(width, height)) {
+            result = -1;
+            break;
+        }
+        projectionMatrix = glm::perspective(glm::radians(FoV), float(width) / height, zNear, zFar);
+
         double now = glfwGetTime();
         const float dt = std::min(float(now - previous), 0.1f);
         previous = now;
@@ -1033,20 +1061,17 @@ int main(void)
 
         position.y = getTerrainHeight(position.x, position.z);
         terrain.update(position);
-        trees.update(terrain);
+        scenery.update(terrain);
         skier.update(static_cast<float>(now));
         skier.placeOnTerrain(position);
 
         // First pass: render the skier from the sun.
         sun.beginDepthPass(glm::vec3(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1)));
-        trees.draw(sun.lightSpaceMatrix, nullptr);
+        scenery.draw(sun.lightSpaceMatrix, nullptr);
         skier.draw(skier.depthProgram, sun.lightSpaceMatrix, nullptr);
 
-        // Second pass: restore the camera viewport and shade the snow and skier.
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        int width, height;
-        glfwGetFramebufferSize(window, &width, &height);
-        glViewport(0, 0, width, height);
+        // Second pass: render linear lighting into the HDR scene.
+        scene.bind();
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         const glm::vec3 cameraForward(std::sin(skier.cameraHeading), 0, std::cos(skier.cameraHeading));
@@ -1059,9 +1084,23 @@ int main(void)
         glDepthMask(GL_FALSE);
         skybox.render(projectionMatrix * glm::mat4(glm::mat3(viewMatrix)));
         glDepthMask(GL_TRUE);
-		terrain.render(vp, sun);
-        trees.draw(vp, &sun);
+		terrain.render(vp, sun, eye);
+        scenery.draw(vp, &sun);
         skier.draw(skier.programID, vp, &sun);
+
+        // Present only after unbinding the framebuffer whose textures we sample.
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, width, height);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(tonemap);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, scene.depthTexture());
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, scene.colorTexture());
+        glBindVertexArray(fullscreenVAO);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(0);
+        glEnable(GL_DEPTH_TEST);
 
 		// Swap buffers
 		glfwSwapBuffers(window);
@@ -1085,8 +1124,11 @@ int main(void)
 	while (!glfwWindowShouldClose(window));
 
 	// Clean up
+    scene.cleanup();
+    glDeleteVertexArrays(1, &fullscreenVAO);
+    glDeleteProgram(tonemap);
     skier.cleanup();
-    trees.cleanup();
+    scenery.cleanup();
     terrain.cleanup();
     sun.cleanup();
     glDeleteProgram(floorShader);
@@ -1097,7 +1139,7 @@ int main(void)
 	// Close OpenGL window and terminate GLFW
 	glfwTerminate();
 
-	return 0;
+    return result;
 }
 
 // Is called whenever a key is pressed/released via GLFW

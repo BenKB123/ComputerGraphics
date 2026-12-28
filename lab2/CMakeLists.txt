@@ -21,6 +21,7 @@ add_executable(main
 	lab2/main.cpp
 	lab2/render/shader.cpp
 )
+target_compile_features(main PRIVATE cxx_std_17)
 target_link_libraries(main
 	OpenGL::GL
 	glfw
@@ -28,3 +29,10 @@ target_link_libraries(main
 )
 
 
+# Run from lab2/lab2 so the test uses the same relative shader paths as main.
+add_executable(ray_tests EXCLUDE_FROM_ALL
+    lab2/tests/ray_queries.cpp
+    lab2/render/shader.cpp
+)
+target_compile_features(ray_tests PRIVATE cxx_std_17)
+target_link_libraries(ray_tests OpenGL::GL glfw glad)
