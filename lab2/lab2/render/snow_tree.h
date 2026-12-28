@@ -46,7 +46,7 @@ struct Scenery {
     }
 
     static bool reserved(glm::vec2 p) {
-        // Keep the first stretch of the run clear, including the camera at spawn.
+
         return glm::distance(p, lakeCenter) < lakeRadius + 110.f ||
                (std::abs(p.x) < 140.f && p.y > -450.f && p.y < 1000.f) ||
                glm::distance(p, glm::vec2(-220,550)) < 185.f;
