@@ -121,6 +121,36 @@ float intersectCapsule(Ray r, float radius, float h, float lo, float hi)
     return hi;
 }
 
+// Shared by all instances of the five rock meshes. See RockProfile.
+uniform vec2 rockLimits[50];
+const vec3 rockAxis[10] = vec3[10](
+    vec3(1,1,0), vec3(1,-1,0), vec3(1,0,1), vec3(1,0,-1), vec3(0,1,1), vec3(0,1,-1),
+    vec3(1,1,1), vec3(1,1,-1), vec3(1,-1,1), vec3(1,-1,-1)
+);
+
+float intersectRock(Ray r, vec3 extent, int profile, float lo, float hi)
+{
+    float entry, exitT;
+    if (!boxInterval(r,extent,entry,exitT) || entry >= hi || exitT <= lo) return hi;
+    // Leave direction unnormalized so t stays in world units.
+    vec3 origin = r.origin / extent;
+    vec3 direction = r.direction / extent;
+    for (int i = 0; i < 10; ++i) {
+        vec2 distances = rockLimits[10*profile+i] - dot(origin,rockAxis[i]);
+        float d = dot(direction,rockAxis[i]);
+        if (d == 0.0) {
+            if (distances.x > 0.0 || distances.y < 0.0) return hi;
+            continue;
+        }
+        vec2 t = distances / d;
+        entry = max(entry,min(t.x,t.y));
+        exitT = min(exitT,max(t.x,t.y));
+        if (entry > exitT) return hi;
+    }
+    float t = entry > lo ? entry : exitT;
+    return t > lo && t < hi ? t : hi;
+}
+
 float intersectPrimitive(Ray ray, RayPrimitive shape, float lo, float hi)
 {
     mat3 inv = transpose(shape.rotation);
@@ -128,6 +158,7 @@ float intersectPrimitive(Ray ray, RayPrimitive shape, float lo, float hi)
     vec3 s = shape.dimensions;
     if (shape.kind == RT_SPHERE) return intersectSphere(r,s.x,lo,hi);
     if (shape.kind == RT_PLANE) return intersectPlane(r,lo,hi);
+    if (shape.kind == RT_ROCK) return intersectRock(r,s,shape.profile,lo,hi);
     if (shape.kind == RT_BOX) return intersectBox(r,s,lo,hi);
     if (shape.kind == RT_CYLINDER) return intersectCylinder(r,s.x,s.y,lo,hi);
     if (shape.kind == RT_CONE) return intersectCone(r,s.x,s.y,lo,hi);
@@ -140,7 +171,22 @@ vec3 localNormal(RayPrimitive shape, vec3 p)
     vec3 s = shape.dimensions;
     if (shape.kind == RT_PLANE) return vec3(0,1,0);
     if (shape.kind == RT_SPHERE) return normalize(p);
-    if (shape.kind == RT_BOX) {
+    if (shape.kind == RT_ROCK) {
+        vec3 q = p/s;
+        vec3 face = abs(q);
+        float closest = 1.0 - max(face.x,max(face.y,face.z));
+        vec3 normal = vec3(0);
+        for (int i = 0; i < 10; ++i) {
+            vec2 gap = abs(rockLimits[10*shape.profile+i] - dot(q,rockAxis[i]));
+            float distanceToFace = min(gap.x,gap.y);
+            if (distanceToFace < closest) {
+                closest = distanceToFace;
+                normal = (gap.x < gap.y ? -1.0 : 1.0)*rockAxis[i];
+            }
+        }
+        if (dot(normal,normal) > 0.0) return normalize(normal/s);
+    }
+    if (shape.kind == RT_BOX || shape.kind == RT_ROCK) {
         vec3 face = abs(p)/s;
         if (face.x >= max(face.y,face.z)) return vec3(sign(p.x),0,0);
         if (face.y >= face.z) return vec3(0,sign(p.y),0);

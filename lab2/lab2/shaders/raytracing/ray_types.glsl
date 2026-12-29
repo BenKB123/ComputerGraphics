@@ -1,7 +1,7 @@
 #ifndef RAY_TYPES_GLSL
 #define RAY_TYPES_GLSL
 
-// Directions are unit length, istances use world units
+// Directions are unit length, distances use world units
 struct Ray {
     vec3 origin;
     vec3 direction;
@@ -11,7 +11,7 @@ struct HitRecord {
     float t;
     vec3 position;
     vec3 normal; 
-    int materialID;
+    vec3 color;
     int primitiveID;
     bool frontFace;
 };
@@ -22,14 +22,16 @@ const int RT_BOX = 2;
 const int RT_CYLINDER = 3;
 const int RT_CONE = 4;
 const int RT_CAPSULE = 5;
+const int RT_ROCK = 6;
 
 
 struct RayPrimitive {
     int kind;
-    int materialID;
+    vec3 color;
     vec3 center;
     mat3 rotation;
     vec3 dimensions;
+    int profile;
 };
 
 const float RAY_T_MIN = 0.001;

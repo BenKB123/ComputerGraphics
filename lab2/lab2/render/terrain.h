@@ -1,4 +1,5 @@
 #pragma once
+#include <render/raytracing/ray_scene.h>
 
 // World units: one ski is about 120 units long. Keep curvature gentle over its length.
 inline float getProceduralHeight(float x, float z) {
@@ -58,14 +59,11 @@ struct Terrain {
         bool loaded = false;
     };
     Chunk chunks[diameter * diameter];
-    GLuint indices = 0, program = 0, snowTexture = 0;
+    GLuint indices = 0, snowTexture = 0;
     int centerX = 0, centerZ = 0;
     bool ready = false;
 
-    void initialize(GLuint shader, const char* texturePath) {
-        program = shader;
-        glUseProgram(program);
-        glUniform3f(glGetUniformLocation(program, "lake"), lakeCenter.x, lakeCenter.y, lakeRadius);
+    void initialize(const char* texturePath) {
         // All chunks share one sRGB texture, decoded to linear colour for lighting.
         int width, height, channels;
         auto* pixels = stbi_load(texturePath, &width, &height, &channels, STBI_rgb_alpha);
@@ -143,10 +141,10 @@ struct Terrain {
         }
     }
 
-    void render(const glm::mat4& vp, const Sunlight& sun, const glm::vec3& cameraPosition) const {
+    void render(const glm::mat4& vp, const Sunlight& sun, GLuint program) const {
         glUseProgram(program);
         sun.apply(program);
-        glUniform3fv(glGetUniformLocation(program, "cameraPosition"), 1, &cameraPosition[0]);
+        glUniform3f(glGetUniformLocation(program, "lake"), lakeCenter.x, lakeCenter.y, lakeRadius);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, snowTexture);
         glUniform1i(glGetUniformLocation(program, "textureSampler"), 0);

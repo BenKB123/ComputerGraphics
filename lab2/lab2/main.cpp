@@ -87,28 +87,10 @@ struct Sunlight {
 #include <render/terrain.h>
 #include <render/snow_tree.h>
 
-static GLuint LoadTextureTileBox(const char *texture_file_path) {
-    int w, h, channels;
-    uint8_t* img = stbi_load(texture_file_path, &w, &h, &channels, 3);
-    GLuint texture;
-    glGenTextures(1, &texture);  
-    glBindTexture(GL_TEXTURE_2D, texture);  
+#include <render/environment.h>
+#include <render/lake_reflections.h>
 
-    // To tile textures on a box, we set wrapping to repeat
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    if (img) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
-    } else {
-        std::cout << "Failed to load texture " << texture_file_path << std::endl;
-    }
-    stbi_image_free(img);
-
-    return texture;
-}
+static LakeReflections reflections;
 
 struct Skier {
     Skis skis;
@@ -345,7 +327,7 @@ struct Skier {
         tuck += (float(action == Animation::Accelerate) - tuck) * blend;
 
         // Only braking affects speed. Clamp to zero so S never reverses travel.
-        speed = glm::clamp(speed + (stopping ? -100.f : 125.f) * dt, 0.f, cruiseSpeed);
+        speed = glm::clamp(speed + (stopping ? -200.f : 125.f) * dt, 0.f, cruiseSpeed);
         if (!stopping) heading += glm::radians(100.f) * turn * dt;
         // Follow the travel heading with a short lag, independent of the skid.
         cameraHeading += (heading - cameraHeading) * (1.f - std::exp(-5.f * dt));
@@ -791,131 +773,41 @@ GLfloat vertex_buffer_data[72] = {
 	};
 
 
-	GLfloat uv_buffer_data[48]{
-		// Right (neg X)
-        0.5f, 2.0f/3.0f,
-        0.75f, 2.0f/3.0f,
-        0.75f, 1.0f/3.0f,
-        0.5f, 1.0f/3.0f,
+	GLuint programID, textureID, vao, vertices, indices;
 
-		// Left (pos X)
-        0.0f, 2.0f/3.0f,
-        0.25f, 2.0f/3.0f,
-        0.25f, 1.0f/3.0f,
-        0.0f, 1.0f/3.0f,
+    void initialize(glm::vec3 size, GLuint shader, GLuint texture) {
+        scale = size;
+        programID = shader;
+        textureID = texture;
+        glGenVertexArrays(1, &vao);
+        glBindVertexArray(vao);
+        glGenBuffers(1, &vertices);
+        glBindBuffer(GL_ARRAY_BUFFER, vertices);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), vertex_buffer_data, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glGenBuffers(1, &indices);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(index_buffer_data), index_buffer_data, GL_STATIC_DRAW);
+        glBindVertexArray(0);
+    }
 
-		// In front (pos Z)
-		0.25f, 2.0f/3.0f,
-        0.5f, 2.0f/3.0f,
-        0.5f, 1.0f/3.0f,
-        0.25f, 1.0f/3.0f,
-
-		// Behind (neg Z)
-		0.75f, 2.0f/3.0f,
-		1.0f, 2.0f/3.0f,
-		1.0f, 1.0f/3.0f,
-		0.75f, 1.0f/3.0f,
-
-		// Bottom (neg Y) 
-		0.25f, 1.0f/3.0f,
-		0.5f, 1.0f/3.0f,
-		0.5f, 0.0f,
-		0.25f, 0.0f,
-
-		// Top (pos Y)
-		0.25f, 1.0f,
-		0.5f, 1.0f,
-		0.5f, 2.0f/3.0f,
-		0.25f, 2.0f/3.0f
-	};
-
-	GLuint vertexArrayID; 
-	GLuint vertexBufferID;
-	GLuint uvBufferID;
-	GLuint indexBufferID;
-	GLuint programID;
-	GLuint textureID;
-	GLuint mvpMatrixID;
-	GLuint textureSamplerID;
-    GLint useTextureID;
-
-void initialize(glm::vec3 scale, GLuint shader, GLuint texture) {
-		this->scale = scale;
-
-		programID = shader;
-		textureID = texture;
-
-		// Create a vertex array object
-		glGenVertexArrays(1, &vertexArrayID);
-		glBindVertexArray(vertexArrayID);
-
-		// Create a vertex buffer object to store the vertex data		
-		glGenBuffers(1, &vertexBufferID);
-		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-		glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), vertex_buffer_data, GL_STATIC_DRAW);
-
-		glGenBuffers(1, &uvBufferID);
-        glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(uv_buffer_data), uv_buffer_data,
-        GL_STATIC_DRAW);
-
-		// Create an index buffer object to store the index data that defines triangle faces
-		glGenBuffers(1, &indexBufferID);
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(index_buffer_data), index_buffer_data, GL_STATIC_DRAW);
-
-		mvpMatrixID = glGetUniformLocation(programID, "MVP");
-        useTextureID = glGetUniformLocation(programID, "useTexture");
-		textureSamplerID = glGetUniformLocation(programID,"textureSampler");
-	}
-
-	void render(glm::mat4 cameraMatrix) {
-		glUseProgram(programID);
-        glUniform1i(useTextureID, GL_TRUE);
-
-		glBindVertexArray(vertexArrayID);
-
-		glEnableVertexAttribArray(0);
-		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
-
-		glDisableVertexAttribArray(1);
-		glVertexAttrib3f(1, 1.0f, 1.0f, 1.0f);
-
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
-
-        glm::mat4 modelMatrix = glm::mat4(1.0f);    
-        modelMatrix = glm::scale(modelMatrix, scale);
-
-		// Set model-view-projection matrix
-		glm::mat4 mvp = cameraMatrix * modelMatrix;
-		glUniformMatrix4fv(mvpMatrixID, 1, GL_FALSE, &mvp[0][0]);
-
-		glEnableVertexAttribArray(2);
-        glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, 0);
-        // Set textureSampler to use texture unit 0
+    void render(const glm::mat4& vp) const {
+        glUseProgram(programID);
+        glm::mat4 mvp = vp * glm::scale(glm::mat4(1.f), scale);
+        glUniformMatrix4fv(glGetUniformLocation(programID, "MVP"), 1, GL_FALSE, &mvp[0][0]);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, textureID);
-		glUniform1i(textureSamplerID, 0);
-		
-		// Draw the box
-		glDrawElements(
-			GL_TRIANGLES,      // mode
-			36,    			   // number of indices
-			GL_UNSIGNED_INT,   // type
-			(void*)0           // element array buffer offset
-		);
-
-		glDisableVertexAttribArray(0);
-        glDisableVertexAttribArray(2);
-	}
+        glBindTexture(GL_TEXTURE_CUBE_MAP, textureID);
+        glUniform1i(glGetUniformLocation(programID, "environmentMap"), 0);
+        glBindVertexArray(vao);
+        glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(0);
+    }
 
     void cleanup() {
-        glDeleteBuffers(1, &vertexBufferID);
-        glDeleteBuffers(1, &uvBufferID);
-        glDeleteBuffers(1, &indexBufferID);
-        glDeleteVertexArrays(1, &vertexArrayID);
+        glDeleteBuffers(1, &indices);
+        glDeleteBuffers(1, &vertices);
+        glDeleteVertexArrays(1, &vao);
     }
 };
 
@@ -966,20 +858,20 @@ int main(void)
 	glEnable(GL_CULL_FACE);
 
     GLuint sceneShader = LoadShadersFromFile("../lab2/box.vert", "../lab2/box.frag");
-    GLuint skyboxTexture = LoadTextureTileBox("../lab2/alpine.png");
+    GLuint skyboxTexture = loadEnvironment("../lab2/alpine.png");
 
     Skybox skybox;
     skybox.initialize(glm::vec3(450.0f), sceneShader, skyboxTexture);
 
     Sunlight sun;
     GLuint floorShader = LoadShadersFromFile("../lab2/floor.vert", "../lab2/terrain.frag");
-    if (!floorShader || !sun.initialize()) {
+    if (!sceneShader || !skyboxTexture || !floorShader || !sun.initialize()) {
         std::cerr << "Could not initialize floor lighting or shadow map." << std::endl;
         glfwTerminate();
         return -1;
     }
     Terrain terrain;
-    terrain.initialize(floorShader, "../lab2/snow_texture.png");
+    terrain.initialize("../lab2/snow_texture.png");
 
 	Skier skier;
     if (!skier.initialize()) {
@@ -1061,12 +953,18 @@ int main(void)
 
         position.y = getTerrainHeight(position.x, position.z);
         terrain.update(position);
-        scenery.update(terrain);
+        reflections.update(scenery.update(terrain), scenery);
         skier.update(static_cast<float>(now));
         skier.placeOnTerrain(position);
 
-        // First pass: render the skier from the sun.
-        sun.beginDepthPass(glm::vec3(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1)));
+        // Terrain receives traced scenery shadows and a separate animated shadow.
+        // Keep the full map for objects, reflected hits and raster mode.
+        const glm::vec3 focus(skier.modelMatrix * glm::vec4(0, 0.9f, 0, 1));
+        if (reflections.isEnabled()) {
+            const auto& animated = reflections.skierShadowPass(sun, focus);
+            skier.draw(skier.depthProgram, animated.lightSpaceMatrix, nullptr);
+        }
+        sun.beginDepthPass(focus);
         scenery.draw(sun.lightSpaceMatrix, nullptr);
         skier.draw(skier.depthProgram, sun.lightSpaceMatrix, nullptr);
 
@@ -1084,7 +982,7 @@ int main(void)
         glDepthMask(GL_FALSE);
         skybox.render(projectionMatrix * glm::mat4(glm::mat3(viewMatrix)));
         glDepthMask(GL_TRUE);
-		terrain.render(vp, sun, eye);
+		terrain.render(vp, sun, reflections.prepare(floorShader, skyboxTexture, eye));
         scenery.draw(vp, &sun);
         skier.draw(skier.programID, vp, &sun);
 
@@ -1112,7 +1010,7 @@ int main(void)
         const double elapsed = sampleEnd - sampleStart;
         if (elapsed >= 1.0) {
             std::ostringstream title;
-            title << "Lab 2 | " << std::fixed << std::setprecision(1)
+            title << "Lab 2 | " << reflections.name() << " | " << std::fixed << std::setprecision(1)
                   << frames / elapsed << " FPS | " << std::setprecision(2)
                   << 1000.0 * elapsed / frames << " ms/frame";
             glfwSetWindowTitle(window, title.str().c_str());
@@ -1128,6 +1026,7 @@ int main(void)
     glDeleteVertexArrays(1, &fullscreenVAO);
     glDeleteProgram(tonemap);
     skier.cleanup();
+    reflections.cleanup();
     scenery.cleanup();
     terrain.cleanup();
     sun.cleanup();
@@ -1145,6 +1044,7 @@ int main(void)
 // Is called whenever a key is pressed/released via GLFW
 void key_callback(GLFWwindow *window, int key, int scancode, int action, int mode)
 {
+	if (key == GLFW_KEY_T && action == GLFW_PRESS) reflections.toggle();
 	if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
 		glfwSetWindowShouldClose(window, GL_TRUE);
 }

@@ -1,13 +1,22 @@
 #pragma once
 
 #include <cstdint>
+#include <render/raytracing/ray_scene.h>
 
-// Trees and rocks share placement, culling and the instanced shader.
+// Static models share placement, culling and the instanced shader.
 struct Scenery {
-    static constexpr int rockCount = 5;
-    static constexpr int kinds = rockCount + 1; // 0 = tree, 12345 = GLB rock meshes
+    static constexpr int rockCount = RayScene::rockCount;
+    RockProfile profiles[rockCount];
+    static constexpr int hut = rockCount + 1;
+    static constexpr int kinds = hut + 1;
+    static constexpr float hutScale = 65.f; // Same world units per metre as the skier.
+    static glm::vec2 hutSite() {
+        // The door frame projects 3.31 m from the floor origin towards the ice.
+        return lakeCenter + glm::vec2(0, lakeRadius + 3.31f*hutScale);
+    }
     float heights[kinds] = {};
     float radii[kinds] = {};
+    glm::vec3 halfExtents[kinds];
     std::vector<GLuint> textures;
     struct Instance {
         glm::vec4 baseHeight;
@@ -47,7 +56,8 @@ struct Scenery {
 
     static bool reserved(glm::vec2 p) {
 
-        return glm::distance(p, lakeCenter) < lakeRadius + 110.f ||
+        return glm::distance(p, hutSite()) < 495.f ||
+               glm::distance(p, lakeCenter) < lakeRadius + 110.f ||
                (std::abs(p.x) < 140.f && p.y > -450.f && p.y < 1000.f) ||
                glm::distance(p, glm::vec2(-220,550)) < 185.f;
     }
@@ -87,6 +97,13 @@ struct Scenery {
         };
         if (x == int(std::floor(-220.f/Terrain::size)) && z == 550/Terrain::size)
             add(0,-220,550,228,0);
+        const auto site = hutSite();
+        if (x == int(std::floor(site.x/Terrain::size)) && z == int(std::floor(site.y/Terrain::size))) {
+            const float floor = getTerrainHeight(site.x, site.y);
+            // Rotate the model 180 degrees so the entrance faces the starting route.
+            Instance cabin{glm::vec4(site.x, floor, site.y, heights[hut]*hutScale), glm::vec2(-1,0)};
+            tile.objects.push_back({cabin,hut});
+        }
         for (int i = 0; i < attempts; ++i) {
             const auto c = candidate(x,z,i);
             const int kind = chooseKind(c.priority);
@@ -99,8 +116,8 @@ struct Scenery {
         }
     }
 
-    void update(const Terrain& terrain) {
-        if (ready && centerX == terrain.centerX && centerZ == terrain.centerZ) return;
+    bool update(const Terrain& terrain) {
+        if (ready && centerX == terrain.centerX && centerZ == terrain.centerZ) return false;
         centerX = terrain.centerX;
         centerZ = terrain.centerZ;
         ready = true;
@@ -109,9 +126,33 @@ struct Scenery {
             if (!tile.loaded || tile.x != chunk.x || tile.z != chunk.z)
                 populate(tile,chunk.x,chunk.z);
         }
+        return true;
     }
 
-    // Cull  camera and sun seperately so offscreen trees cast shadows as well
+    bool uploadRayScene(RayScene& scene) const {
+        // Use all resident placements, including objects outside the camera frustum.
+        scene.clear();
+        for (int i = 0; i < rockCount; ++i) scene.profiles[i] = profiles[i];
+        for (const auto& tile : tiles) {
+            for (const auto& object : tile.objects) {
+                const auto& b = object.instance.baseHeight;
+                const int kind = object.kind;
+                if (kind == 0) {
+                    // tree.glb stores the trunk, foliage and snow in that order.
+                    scene.addTree(glm::vec3(b), b.w, parts[0][0].color,
+                                  parts[0][1].color, parts[0][2].color);
+                } else if (kind == hut) {
+                    scene.addHut(glm::vec3(b), b.w / heights[hut], hutColors);
+                } else {
+                    scene.addRock(glm::vec3(b), b.w * halfExtents[kind],
+                                  object.instance.rotation, parts[kind].front().color, kind-1);
+                }
+            }
+        }
+        return scene.upload();
+    }
+
+    // Cull camera and sun separately so offscreen trees cast shadows as well.
     void selectVisible(const glm::mat4& vp) {
         const auto rows = glm::transpose(vp);
         glm::vec4 planes[6];
@@ -136,6 +177,7 @@ struct Scenery {
         }
     }
 
+    RayScene::HutColors hutColors;
     struct Vertex { glm::vec3 position, normal; glm::vec2 uv; };
     struct Part { GLint first; GLsizei count; glm::vec3 color; int texture; };
     std::vector<Part> parts[kinds];
@@ -143,14 +185,14 @@ struct Scenery {
 
 
     bool appendNode(const tinygltf::Model& model, int nodeIndex, glm::mat4 transform,
-                    bool rocks, std::vector<Vertex>& vertices) {
+                    int asset, int textureBase, std::vector<Vertex>& vertices) {
         const auto& node = model.nodes.at(nodeIndex);
         if (node.matrix.size() == 16)
             transform *= glm::mat4(glm::make_mat4(node.matrix.data()));
         for (int child : node.children)
-            if (!appendNode(model,child,transform,rocks,vertices)) return false;
+            if (!appendNode(model,child,transform,asset,textureBase,vertices)) return false;
         if (node.mesh < 0) return true;
-        const int kind = rocks ? node.mesh + 1 : 0;
+        const int kind = asset == 1 ? node.mesh + 1 : asset;
         const glm::mat3 normals = glm::transpose(glm::inverse(glm::mat3(transform)));
         auto element = [&](const tinygltf::Accessor& a, size_t i) {
             const auto& view = model.bufferViews.at(a.bufferView);
@@ -160,16 +202,21 @@ struct Scenery {
         for (const auto& primitive : model.meshes.at(node.mesh).primitives) {
             const auto& pos = model.accessors.at(primitive.attributes.at("POSITION"));
             const auto& norm = model.accessors.at(primitive.attributes.at("NORMAL"));
-            const auto& uv = model.accessors.at(primitive.attributes.at("TEXCOORD_0"));
+            const auto attr = primitive.attributes.find("TEXCOORD_0");
+            const auto* uv = attr == primitive.attributes.end() ? nullptr : &model.accessors.at(attr->second);
             const auto& idx = model.accessors.at(primitive.indices);
-            if (idx.componentType != GL_UNSIGNED_INT || uv.componentType != GL_FLOAT ||
+            if (idx.componentType != GL_UNSIGNED_INT || (uv && uv->componentType != GL_FLOAT) ||
                 pos.componentType != GL_FLOAT || norm.componentType != GL_FLOAT) return false;
             const auto& material = model.materials.at(primitive.material).pbrMetallicRoughness;
             const auto& color = material.baseColorFactor;
             const int texture = material.baseColorTexture.index;
             const int source = texture < 0 ? -1 : model.textures.at(texture).source;
-            parts[kind].push_back({GLint(vertices.size()), GLsizei(idx.count),
-                                  glm::vec3(color[0],color[1],color[2]), source});
+            glm::vec3 tint(color[0],color[1],color[2]);
+            // Approximate the emissive glass with a warm tint in the shared lit shader.
+            if (kind == hut && model.materials[primitive.material].name == "mWindowGlass")
+                tint = hutColors.glass;
+            parts[kind].push_back({GLint(vertices.size()), GLsizei(idx.count), tint,
+                                   source < 0 ? -1 : textureBase + source});
             for (size_t i = 0; i < idx.count; ++i) {
                 GLuint index;
                 memcpy(&index, element(idx,i), sizeof(index));
@@ -177,7 +224,8 @@ struct Scenery {
                 glm::vec2 texCoord;
                 memcpy(&p, element(pos,index), 3*sizeof(float));
                 memcpy(&n, element(norm,index), 3*sizeof(float));
-                memcpy(&texCoord, element(uv,index), 2*sizeof(float));
+                texCoord = glm::vec2(0);
+                if (uv) memcpy(&texCoord, element(*uv,index), 2*sizeof(float));
                 vertices.push_back({glm::vec3(transform * glm::vec4(p,1.f)),
                                     glm::normalize(normals*n), texCoord});
             }
@@ -188,33 +236,61 @@ struct Scenery {
     bool initialize() {
         std::vector<Vertex> vertices;
         tinygltf::TinyGLTF loader;
-        for (bool rocks : {false,true}) {
+        for (int asset : {0,1,hut}) {
             tinygltf::Model model;
             std::string error, warning;
-            const char* path = rocks ? "../lab2/rocks.glb" : "../lab2/tree.glb";
+            const int textureBase = int(textures.size());
+            const char* path = asset == hut ? "../lab2/snowy_wooden_hut.glb" :
+                               asset == 1 ? "../lab2/rocks.glb" : "../lab2/tree.glb";
             if (!loader.LoadBinaryFromFile(&model,&error,&warning,path)) {
                 std::cerr << "Could not load " << path << ": " << error << std::endl;
                 return false;
             }
-            if (rocks && model.meshes.size() != rockCount) return false;
+            if (asset == 1 && model.meshes.size() != rockCount) return false;
             for (int root : model.scenes.at(0).nodes)
-                if (!appendNode(model,root,glm::mat4(1.f),rocks,vertices)) return false;
+                if (!appendNode(model,root,glm::mat4(1.f),asset,textureBase,vertices)) return false;
 
-            if (!rocks) continue;
-            textures.resize(model.images.size());
-            glGenTextures(GLsizei(textures.size()),textures.data());
-            for (size_t i = 0; i < textures.size(); ++i) {
-                const auto& image = model.images[i];
+            if (model.images.empty()) continue;
+            textures.resize(textureBase + model.images.size(),0);
+            for (const auto& mat : model.materials) {
+                const int tex = mat.pbrMetallicRoughness.baseColorTexture.index;
+                if (tex < 0) continue;
+                const int i = model.textures.at(tex).source;
+                GLuint& id = textures.at(textureBase+i);
+                if (id) continue;
+                const auto& image = model.images.at(i);
                 if (image.component != 4 || image.bits != 8 || image.image.empty()) return false;
-                glBindTexture(GL_TEXTURE_2D,textures[i]);
+                glGenTextures(1,&id);
+                glBindTexture(GL_TEXTURE_2D,id);
                 glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8,image.width,image.height,0,
                              GL_RGBA,GL_UNSIGNED_BYTE,image.image.data());
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
                 glGenerateMipmap(GL_TEXTURE_2D);
+                // Sample the colour map on a grid for the untextured ray primitives.
+                glm::vec3 sum(0);
+                int samples = 0;
+                for (int y = 0; y < image.height; y += std::max(1,image.height/128))
+                    for (int x = 0; x < image.width; x += std::max(1,image.width/128)) {
+                        for (int c = 0; c < 3; ++c) {
+                            float v = image.image[4*(y*image.width+x)+c]/255.f;
+                            sum[c] += v <= .04045f ? v/12.92f : std::pow((v+.055f)/1.055f,2.4f);
+                        }
+                        ++samples;
+                    }
+                glm::vec3 average = sum / float(samples);
+                if (asset == hut) {
+                    if (mat.name == "mBrick") hutColors.brick = average;
+                    if (mat.name == "mDoor") hutColors.door = average;
+                    if (mat.name == "mWood") hutColors.wood = average;
+                    if (mat.name == "mLogSide") hutColors.log = average;
+                } else {
+                    for (int k = 1; k <= rockCount; ++k)
+                        for (auto& part : parts[k])
+                            if (part.texture == textureBase+i) part.color *= average;
+                }
             }
         }
-
 
         for (int kind = 0; kind < kinds; ++kind) {
             glm::vec3 low(1e9f), high(-1e9f);
@@ -225,12 +301,17 @@ struct Scenery {
                 }
             heights[kind] = high.y - low.y;
             if (heights[kind] <= 0.f) return false;
+            if (kind == 0 && parts[0].size() < 3) return false;
+            halfExtents[kind] = .5f * (high-low) / heights[kind];
             glm::vec3 base = kind == 0 ? glm::vec3(0) : .5f*(low+high);
             base.y = low.y;
+            if (kind == hut) base = glm::vec3(0); // Keep the GLB floor origin and buried log bases.
             for (const auto& part : parts[kind])
                 for (int i = part.first; i < part.first + part.count; ++i) {
                     auto& p = vertices[i].position;
                     p = (p-base)/heights[kind];
+                    if (kind > 0 && kind <= rockCount)
+                        profiles[kind-1].include((p-glm::vec3(0,.5f,0))/halfExtents[kind]);
                     radii[kind] = std::max(radii[kind],glm::length(p-.5f*up));
                 }
         }
