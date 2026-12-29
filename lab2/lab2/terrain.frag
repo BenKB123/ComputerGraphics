@@ -3,5 +3,9 @@
 
 void main()
 {
-    finalColor = directLighting(terrainAlbedo(snowCoverage()), worldNormal, lightSpacePosition);
+    float snow = snowCoverage();
+    vec3 albedo = terrainAlbedo(snow);
+    sceneNormal = normalize(worldNormal);
+    sceneAmbient = ambientLight(albedo);
+    finalColor = directLighting(albedo, worldNormal, lightSpacePosition);
 }

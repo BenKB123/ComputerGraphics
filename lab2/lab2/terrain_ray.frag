@@ -18,7 +18,17 @@ void main()
     vec3 albedo = terrainAlbedo(snow);
     vec3 normal = normalize(worldNormal);
     vec3 surface = softTerrainLighting(albedo,normal);
+    sceneEmission = snowBloom(surface,snow);
+    sceneNormal = normal;
+    sceneAmbient = ambientLight(albedo);
     finalColor = surface;
-    if (snow < 1.0)
-        finalColor = mix(lakeReflection(worldPosition,normal,surface),surface,snow);
+    if (snow < 1.0) {
+        vec3 view = normalize(cameraPosition - worldPosition);
+        float weight = (1.0-snow) * iceFresnel(dot(normal,view));
+        vec3 reflectedEmission;
+        vec3 reflection = lakeReflection(worldPosition,normal,reflectedEmission);
+        sceneEmission = mix(sceneEmission,reflectedEmission,weight);
+        finalColor = mix(surface,reflection,weight);
+        sceneAmbient *= 1.0-weight;
+    }
 }

@@ -23,7 +23,7 @@ public:
     }
 
     const char* name() const {
-        return enabled ? "Fresnel ice + soft shadows" : "Raster";
+        return enabled ? "Fresnel ice + soft shadows + bloom" : "Raster";
     }
 
     void update(bool changed, const Scenery& scenery) {

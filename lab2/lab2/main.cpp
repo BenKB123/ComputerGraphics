@@ -14,7 +14,8 @@
 #include <tiny_gltf.h>
 
 #include <render/shader.h>
-#include <render/framebuffer.h>
+#include <render/ssao.h>
+#include <render/bloom.h>
 #include <render/skis.h>
 
 #include <algorithm>
@@ -897,9 +898,13 @@ int main(void)
 	glm::float32 zNear = 1.0f;
 	glm::float32 zFar = 3750.0f;
     Framebuffer scene;
+    SSAO ssao;
+    Bloom bloom;
     GLuint tonemap = LoadShadersFromFile("../lab2/shaders/postprocessing/fullscreen.vert",
                                          "../lab2/shaders/postprocessing/tonemap.frag");
-    if (!tonemap || !scene.initialize({GL_RGBA16F}, true)) {
+    // Linear HDR colour, world normals, ambient lighting and isolated emission.
+    if (!tonemap || !scene.initialize({GL_RGBA16F, GL_RGBA16F, GL_RGBA16F, GL_RGBA16F}, true) ||
+        !ssao.initialize() || !bloom.initialize()) {
         std::cerr << "Could not initialize HDR rendering." << std::endl;
         glfwTerminate();
         return -1;
@@ -909,6 +914,9 @@ int main(void)
     glUseProgram(tonemap);
     glUniform1i(glGetUniformLocation(tonemap, "hdrScene"), 0);
     glUniform1i(glGetUniformLocation(tonemap, "sceneDepth"), 1);
+    glUniform1i(glGetUniformLocation(tonemap, "ambientScene"), 2);
+    glUniform1i(glGetUniformLocation(tonemap, "visibilityMap"), 3);
+    glUniform1i(glGetUniformLocation(tonemap, "bloomTexture"), 4);
     int result = 0;
 
     double previous = glfwGetTime();
@@ -924,7 +932,7 @@ int main(void)
             frames = 0;
             continue;
         }
-        if (!scene.resize(width, height)) {
+        if (!scene.resize(width, height) || !ssao.resize(width,height)) {
             result = -1;
             break;
         }
@@ -954,6 +962,11 @@ int main(void)
         position.y = getTerrainHeight(position.x, position.z);
         terrain.update(position);
         reflections.update(scenery.update(terrain), scenery);
+        const bool bloomEnabled = reflections.isEnabled();
+        if (bloomEnabled && !bloom.resize(width,height)) {
+            result = -1;
+            break;
+        }
         skier.update(static_cast<float>(now));
         skier.placeOnTerrain(position);
 
@@ -970,6 +983,10 @@ int main(void)
 
         // Second pass: render linear lighting into the HDR scene.
         scene.bind();
+        // Skip the emission attachment entirely in raster mode.
+        const GLenum targets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                                  GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        glDrawBuffers(bloomEnabled ? 4 : 3, targets);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         const glm::vec3 cameraForward(std::sin(skier.cameraHeading), 0, std::cos(skier.cameraHeading));
@@ -986,16 +1003,28 @@ int main(void)
         scenery.draw(vp, &sun);
         skier.draw(skier.programID, vp, &sun);
 
+        glDisable(GL_DEPTH_TEST);
+        glBindVertexArray(fullscreenVAO);
+        ssao.render(scene,projectionMatrix,viewMatrix);
+        if (bloomEnabled) bloom.render(scene.colorTexture(3));
+
         // Present only after unbinding the framebuffer whose textures we sample.
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, width, height);
-        glDisable(GL_DEPTH_TEST);
         glUseProgram(tonemap);
+        glUniform1i(glGetUniformLocation(tonemap, "bloomEnabled"), bloomEnabled);
+        if (bloomEnabled) {
+            glActiveTexture(GL_TEXTURE4);
+            glBindTexture(GL_TEXTURE_2D, bloom.texture());
+        }
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, ssao.visibility());
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, scene.colorTexture(2));
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, scene.depthTexture());
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene.colorTexture());
-        glBindVertexArray(fullscreenVAO);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
@@ -1022,6 +1051,8 @@ int main(void)
 	while (!glfwWindowShouldClose(window));
 
 	// Clean up
+    bloom.cleanup();
+    ssao.cleanup();
     scene.cleanup();
     glDeleteVertexArrays(1, &fullscreenVAO);
     glDeleteProgram(tonemap);

@@ -14,7 +14,7 @@ void main()
     vec4 position = vec4(vertexPosition, 1.0);
     worldNormal = vertexNormal;
     lightSpacePosition = lightSpaceMatrix * position;
-    // Use continuous world coordinates for the shoreline and snow across chunks.
+
     worldPosition = vertexPosition;
     gl_Position = VP * position;
 }

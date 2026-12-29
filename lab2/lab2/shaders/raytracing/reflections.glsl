@@ -17,8 +17,9 @@ float iceFresnel(float cosTheta)
     return 0.018 + 0.982 * pow(1.0 - clamp(cosTheta,0.0,1.0),5.0);
 }
 
-vec3 lakeReflection(vec3 position, vec3 normal, vec3 ice)
+vec3 lakeReflection(vec3 position, vec3 normal, out vec3 emission)
 {
+    emission = vec3(0);
     vec3 incident = normalize(position - cameraPosition);
     Ray ray = spawnRay(position,normal,reflect(incident,normal));
 
@@ -26,9 +27,10 @@ vec3 lakeReflection(vec3 position, vec3 normal, vec3 ice)
     vec3 reflected;
     if (traceClosest(ray,RAY_T_MIN,reflectionRange,hit)) {
         vec4 lightPos = lightSpaceMatrix * vec4(hit.position, 1.0);
-        reflected = directLighting(hit.color, hit.normal, lightPos);
+        emission = hit.emission;
+        reflected = directLighting(hit.color, hit.normal, lightPos) + emission;
     } else {
         reflected = sceneValue(sampleEnvironment(ray.direction));
     }
-    return mix(ice, reflected, iceFresnel(dot(normal,-incident)));
+    return reflected;
 }

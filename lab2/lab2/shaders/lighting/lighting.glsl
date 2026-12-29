@@ -18,11 +18,15 @@ float calculateShadow(sampler2D depthMap, vec4 position, float cosTheta)
     return shadow / 9.0;
 }
 
+vec3 ambientLight(vec3 albedo)
+{
+    return albedo * vec3(0.30, 0.40, 0.58);
+}
+
 vec3 litColor(vec3 baseColor, float diffuse, float shadow)
 {
     vec3 sunlight = vec3(3.2, 3.0, 2.7);
-    vec3 ambient = vec3(0.30, 0.40, 0.58);
-    return baseColor * (ambient + (1.0 - shadow) * sunlight * diffuse);
+    return ambientLight(baseColor) + baseColor * (1.0 - shadow) * sunlight * diffuse;
 }
 
 vec3 directLighting(vec3 baseColor, vec3 worldNormal, vec4 lightSpacePosition)

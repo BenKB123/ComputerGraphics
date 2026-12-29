@@ -1,7 +1,6 @@
 #pragma once
 
-// Convert the alpine cross atlas into OpenGL cube faces. The central column
-// faces -X in this scene. Trim the dark border texel before seamless filtering.
+
 static GLuint loadEnvironment(const char* path) {
     int w, h, channels;
     auto* pixels = stbi_load(path, &w, &h, &channels, 4);

@@ -32,7 +32,8 @@ RayPrimitive loadRayPrimitive(int index)
     vec4 centerKind = texelFetch(raySceneData,offset);
     vec4 dimensions = texelFetch(raySceneData,offset+1);
     vec4 rotation = texelFetch(raySceneData,offset+2);
-    vec3 color = texelFetch(raySceneData,offset+3).rgb;
-    return RayPrimitive(int(centerKind.w),color,centerKind.xyz,rayRotation(rotation),dimensions.xyz,int(dimensions.w));
+    vec4 material = texelFetch(raySceneData,offset+3);
+    return RayPrimitive(int(centerKind.w),material.rgb,centerKind.xyz,rayRotation(rotation),
+                        dimensions.xyz,int(dimensions.w),material.a);
 }
 #endif

@@ -51,7 +51,8 @@ bool traceClosest(Ray ray, float tMin, float tMax, out HitRecord hit)
     vec3 local = transpose(shape.rotation)*(position-shape.center);
     vec3 outward = shape.rotation * localNormal(shape, local);
     bool front = dot(ray.direction,outward) < 0.0;
-    hit = HitRecord(tMax,position,front ? outward : -outward,shape.color,closest,front);
+    hit = HitRecord(tMax,position,front ? outward : -outward,shape.color,closest,front,
+                    shape.color * shape.emissionStrength);
     return true;
 }
 #endif

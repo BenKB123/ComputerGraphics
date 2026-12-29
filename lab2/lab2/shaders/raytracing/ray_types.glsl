@@ -14,6 +14,7 @@ struct HitRecord {
     vec3 color;
     int primitiveID;
     bool frontFace;
+    vec3 emission;
 };
 
 const int RT_SPHERE = 0;
@@ -32,6 +33,7 @@ struct RayPrimitive {
     mat3 rotation;
     vec3 dimensions;
     int profile;
+    float emissionStrength;
 };
 
 const float RAY_T_MIN = 0.001;

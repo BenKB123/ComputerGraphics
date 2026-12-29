@@ -56,6 +56,8 @@ struct Terrain {
     struct Chunk {
         GLuint vao = 0, vbo = 0;
         int x = 0, z = 0;
+        glm::vec3 center;
+        float boundRadius = 0.f;
         bool loaded = false;
     };
     Chunk chunks[diameter * diameter];
@@ -129,12 +131,18 @@ struct Terrain {
                 chunk.x = x;
                 chunk.z = z;
                 vertices.clear();
+                float low = 1e9f, high = -1e9f;
                 for (int j = 0; j <= cells; ++j) {
                     for (int i = 0; i <= cells; ++i) {
                         const float wx = float(x*size + i*step), wz = float(z*size + j*step);
-                        vertices.push_back({{wx,getTerrainHeight(wx,wz),wz},terrainNormal(wx,wz)});
+                        const float y = getTerrainHeight(wx,wz);
+                        low = std::min(low,y);
+                        high = std::max(high,y);
+                        vertices.push_back({{wx,y,wz},terrainNormal(wx,wz)});
                     }
                 }
+                chunk.center = glm::vec3((x+.5f)*size,(low+high)*.5f,(z+.5f)*size);
+                chunk.boundRadius = glm::length(glm::vec3(size,high-low,size))*.5f + .1f;
                 glBindBuffer(GL_ARRAY_BUFFER, chunk.vbo);
                 glBufferData(GL_ARRAY_BUFFER, vertices.size()*sizeof(Vertex), vertices.data(), GL_DYNAMIC_DRAW);
             }
@@ -150,7 +158,22 @@ struct Terrain {
         glUniform1i(glGetUniformLocation(program, "textureSampler"), 0);
         glUniform1i(glGetUniformLocation(program, "useTexture"), snowTexture != 0);
         glUniformMatrix4fv(glGetUniformLocation(program, "VP"), 1, GL_FALSE, &vp[0][0]);
+        // Keep chunks resident for scenery and reflections, cull only camera draws.
+        const auto rows = glm::transpose(vp);
+        glm::vec4 planes[6];
+        for (int i = 0; i < 6; ++i) {
+            glm::vec4 p = rows[3] + (i % 2 ? -rows[i/2] : rows[i/2]);
+            planes[i] = p / glm::length(glm::vec3(p));
+        }
         for (const auto& chunk : chunks) {
+            bool visible = true;
+            for (const auto& plane : planes) {
+                if (glm::dot(plane,glm::vec4(chunk.center,1)) < -chunk.boundRadius) {
+                    visible = false;
+                    break;
+                }
+            }
+            if (!visible) continue;
             glBindVertexArray(chunk.vao);
             glDrawElements(GL_TRIANGLES, cells*cells*6, GL_UNSIGNED_SHORT, nullptr);
         }

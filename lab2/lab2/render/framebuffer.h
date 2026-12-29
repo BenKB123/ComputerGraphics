@@ -14,7 +14,7 @@ class Framebuffer {
     static void allocate(GLuint texture, GLenum format, int w, int h, bool isDepth) {
         glBindTexture(GL_TEXTURE_2D, texture);
         glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0,
-                     isDepth ? GL_DEPTH_COMPONENT : GL_RGBA, GL_FLOAT, nullptr);
+                     isDepth ? GL_DEPTH_COMPONENT : (format == GL_R16F ? GL_RED : GL_RGBA), GL_FLOAT, nullptr);
         const GLint filter = isDepth ? GL_NEAREST : GL_LINEAR;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);

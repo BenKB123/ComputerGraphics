@@ -8,10 +8,12 @@ struct Scenery {
     static constexpr int rockCount = RayScene::rockCount;
     RockProfile profiles[rockCount];
     static constexpr int hut = rockCount + 1;
-    static constexpr int kinds = hut + 1;
+    static constexpr int snowman = hut + 1;
+    static constexpr int kinds = snowman + 1;
+    RayScene::SnowmanModel snowmanModel;
     static constexpr float hutScale = 65.f; // Same world units per metre as the skier.
     static glm::vec2 hutSite() {
-        // The door frame projects 3.31 m from the floor origin towards the ice.
+
         return lakeCenter + glm::vec2(0, lakeRadius + 3.31f*hutScale);
     }
     float heights[kinds] = {};
@@ -81,6 +83,8 @@ struct Scenery {
         const auto bucket = mixBits(priority + 5u) % (4u * densityDivisor);
         if (bucket % densityDivisor == 0) return 0;
         if (bucket < 2 * rockCount && bucket % 2 == 1) return int(bucket / 2) + 1;
+        // Two of 400 buckets (10 and 210) give half the tree spawn rate.
+        if (bucket % (2u * densityDivisor) == 2u * rockCount) return snowman;
         return -1;
     }
 
@@ -90,7 +94,7 @@ struct Scenery {
         tile.z = z;
         tile.objects.clear();
         auto add = [&](int kind, float wx, float wz, float height, float angle) {
-            const float embed = kind == 0 ? .035f : .22f;
+            const float embed = kind == snowman ? .025f : kind == 0 ? .035f : .22f;
             const float y = getTerrainHeight(wx,wz) - embed*height;
             Instance instance{glm::vec4(wx,y,wz,height), glm::vec2(std::cos(angle),std::sin(angle))};
             tile.objects.push_back({instance,kind});
@@ -110,6 +114,7 @@ struct Scenery {
             if (kind < 0 || !keep(c,x,z)) continue;
             const auto scaleSeed = mixBits(c.priority+3u);
             const float height = kind == 0 ? 135.f + float(scaleSeed % 76u)
+                : kind == snowman ? 105.f + float(scaleSeed % 36u)
                 : heights[kind] * 27.f * (.85f + .01f * float(scaleSeed % 31u));
             const float angle = glm::radians(float(mixBits(c.priority+4u) % 360u));
             add(kind,c.point.x,c.point.y,height,angle);
@@ -138,9 +143,11 @@ struct Scenery {
                 const auto& b = object.instance.baseHeight;
                 const int kind = object.kind;
                 if (kind == 0) {
-                    // tree.glb stores the trunk, foliage and snow in that order.
+
                     scene.addTree(glm::vec3(b), b.w, parts[0][0].color,
                                   parts[0][1].color, parts[0][2].color);
+                } else if (kind == snowman) {
+                    scene.addSnowman(glm::vec3(b), b.w, object.instance.rotation, snowmanModel);
                 } else if (kind == hut) {
                     scene.addHut(glm::vec3(b), b.w / heights[hut], hutColors);
                 } else {
@@ -179,7 +186,7 @@ struct Scenery {
 
     RayScene::HutColors hutColors;
     struct Vertex { glm::vec3 position, normal; glm::vec2 uv; };
-    struct Part { GLint first; GLsizei count; glm::vec3 color; int texture; };
+    struct Part { GLint first; GLsizei count; glm::vec3 color; int texture; float emission; std::string name; };
     std::vector<Part> parts[kinds];
     GLuint vao = 0, vbo = 0, depthProgram = 0;
 
@@ -212,11 +219,15 @@ struct Scenery {
             const int texture = material.baseColorTexture.index;
             const int source = texture < 0 ? -1 : model.textures.at(texture).source;
             glm::vec3 tint(color[0],color[1],color[2]);
-            // Approximate the emissive glass with a warm tint in the shared lit shader.
-            if (kind == hut && model.materials[primitive.material].name == "mWindowGlass")
-                tint = hutColors.glass;
+            float emission = 0.f;
+            const auto& mat = model.materials[primitive.material];
+            if (kind == hut && mat.name == "mWindowGlass") {
+                const auto& e = mat.emissiveFactor;
+                tint = hutColors.glass = glm::vec3(e[0], e[1], e[2]);
+                emission = hutColors.windowStrength;
+            }
             parts[kind].push_back({GLint(vertices.size()), GLsizei(idx.count), tint,
-                                   source < 0 ? -1 : textureBase + source});
+                                   source < 0 ? -1 : textureBase + source, emission, model.meshes.at(node.mesh).name});
             for (size_t i = 0; i < idx.count; ++i) {
                 GLuint index;
                 memcpy(&index, element(idx,i), sizeof(index));
@@ -236,11 +247,12 @@ struct Scenery {
     bool initialize() {
         std::vector<Vertex> vertices;
         tinygltf::TinyGLTF loader;
-        for (int asset : {0,1,hut}) {
+        for (int asset : {0,1,hut,snowman}) {
             tinygltf::Model model;
             std::string error, warning;
             const int textureBase = int(textures.size());
-            const char* path = asset == hut ? "../lab2/snowy_wooden_hut.glb" :
+            const char* path = asset == snowman ? "../lab2/snowman.glb" :
+                               asset == hut ? "../lab2/snowy_wooden_hut.glb" :
                                asset == 1 ? "../lab2/rocks.glb" : "../lab2/tree.glb";
             if (!loader.LoadBinaryFromFile(&model,&error,&warning,path)) {
                 std::cerr << "Could not load " << path << ": " << error << std::endl;
@@ -305,7 +317,7 @@ struct Scenery {
             halfExtents[kind] = .5f * (high-low) / heights[kind];
             glm::vec3 base = kind == 0 ? glm::vec3(0) : .5f*(low+high);
             base.y = low.y;
-            if (kind == hut) base = glm::vec3(0); // Keep the GLB floor origin and buried log bases.
+            if (kind == hut) base = glm::vec3(0); // KeepGLB floor origin and buried tree base
             for (const auto& part : parts[kind])
                 for (int i = part.first; i < part.first + part.count; ++i) {
                     auto& p = vertices[i].position;
@@ -314,6 +326,15 @@ struct Scenery {
                         profiles[kind-1].include((p-glm::vec3(0,.5f,0))/halfExtents[kind]);
                     radii[kind] = std::max(radii[kind],glm::length(p-.5f*up));
                 }
+        }
+
+        for (const auto& part : parts[snowman]) {
+            glm::vec3 low(1e9f), high(-1e9f);
+            for (int i = part.first; i < part.first + part.count; ++i) {
+                low = glm::min(low,vertices[i].position);
+                high = glm::max(high,vertices[i].position);
+            }
+            snowmanModel.fit(part.name,low,high,part.color);
         }
 
         colorProgram = LoadShadersFromFile("../lab2/tree.vert", "../lab2/skier.frag");
@@ -361,6 +382,7 @@ struct Scenery {
             glBufferData(GL_ARRAY_BUFFER,batch.size()*sizeof(Instance),batch.data(),GL_STREAM_DRAW);
             for (const auto& part : parts[kind]) {
                 if (sun) {
+                    glUniform1f(glGetUniformLocation(program,"emissionStrength"),part.emission);
                     glUniform1i(glGetUniformLocation(program,"useTexture"),part.texture >= 0);
                     if (part.texture >= 0) glBindTexture(GL_TEXTURE_2D,textures.at(part.texture));
                     else glUniform3fv(glGetUniformLocation(program,"solidColor"),1,&part.color[0]);
