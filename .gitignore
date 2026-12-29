@@ -1,22 +1,31 @@
 # Generated build files
 build/
 out/
-.vs/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
 Makefile
+
+# Compiled objects and libraries
 *.o
 *.o.d
+*.so
+*.so.*
+
+# Generated executables and dependencies
 /lab2/lab2/main
 /lab2/lab2/ray_tests
+/lab2/lab2/lab2_building
+/lab2/lab2/external/
+
+# IDE configuration
+.vs/
+.vscode/
 
 # macOS metadata
 .DS_Store
 ._*
 __MACOSX/
 
-.vscode/
-*.so
-*.so.*
-*.o
+# Temporary Word files
+~$*.docx
