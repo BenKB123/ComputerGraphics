@@ -314,10 +314,11 @@ struct Skier {
     float turn = 0.f, brake = 0.f, tuck = 0.f;
     float heading = 0.f, cameraHeading = 0.f;
     static constexpr float cruiseSpeed = 440.f;
+    static constexpr float reverseSpeed = 100.f;
     float speed = cruiseSpeed;
 
-    void advance(Animation next, float dt) {
-        action = next;
+    void advance(Animation next, float dt, bool reversing) {
+        action = reversing ? Animation::Idle : next;
         const float steer = action == Animation::TurnLeft ? 1.f :
                             action == Animation::TurnRight ? -1.f : 0.f;
         const bool stopping = action == Animation::Stop;
@@ -327,7 +328,16 @@ struct Skier {
         brake += (float(stopping) - brake) * (1.f - std::exp(-6.f * dt));
         tuck += (float(action == Animation::Accelerate) - tuck) * blend;
 
-        // Only braking affects speed. Clamp to zero so S never reverses travel.
+        // Back straight up without changing the skier or camera heading.
+        if (reversing) {
+            speed = -reverseSpeed;
+            return;
+        }
+        // S brakes in either direction. Otherwise resume automatic cruising.
+        if (speed < 0.f) {
+            speed = std::min(0.f, speed + (stopping ? 200.f : 125.f) * dt);
+            return;
+        }
         speed = glm::clamp(speed + (stopping ? -200.f : 125.f) * dt, 0.f, cruiseSpeed);
         if (!stopping) heading += glm::radians(100.f) * turn * dt;
         // Follow the travel heading with a short lag, independent of the skid.
@@ -950,11 +960,11 @@ int main(void)
         else if (glfwGetKey(window, GLFW_KEY_W)) next = Action::Accelerate;
         sun.azimuth += dt * (glfwGetKey(window, GLFW_KEY_RIGHT) - glfwGetKey(window, GLFW_KEY_LEFT));
 
-        if (glfwGetKey(window, GLFW_KEY_R)) {
+        if (glfwGetKey(window, GLFW_KEY_HOME)) {
             position = start;
             skier.resetMotion();
         } else {
-            skier.advance(next, dt);
+            skier.advance(next, dt, glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS);
             const glm::vec3 forward(std::sin(skier.heading), 0, std::cos(skier.heading));
             position += forward * (skier.speed * dt);
         }
